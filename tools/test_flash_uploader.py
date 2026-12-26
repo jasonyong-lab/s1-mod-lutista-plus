@@ -137,9 +137,12 @@ class BuildAndStaticTests(unittest.TestCase):
         self.assertRegex(source, r'seq\(target,\s*"/flash\.html"\)')
         self.assertRegex(
             source,
-            r'send_http_resp_ex\(cfd,\s*"200 OK",\s*"text/html; charset=utf-8",\s*'
-            r'"Content-Encoding: gzip\\r\\nCache-Control: no-cache\\r\\n",\s*'
-            r'k_flash_html_gz,\s*\(uint32_t\)sizeof\(k_flash_html_gz\)\);',
+            re.compile(
+                r'seq\(target,\s*"/flash"\).*?send_http_resp_ex\(cfd,\s*"200 OK",\s*'
+                r'"text/html; charset=utf-8",.*?k_flash_html_gz,\s*'
+                r'\(uint32_t\)sizeof\(k_flash_html_gz\)\);',
+                re.S,
+            ),
         )
         self.assertIn("Access-Control-Allow-Origin: *", source)
 
@@ -164,6 +167,28 @@ class BuildAndStaticTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"S1_FLASH_COLLECTOR_URL": "http://localhost:9000/base/"}):
             self.assertEqual(BUILD._flash_collector_url(), "http://localhost:9000/base/")
 
+    def test_flash_route_emits_framing_headers_in_source_and_compiled_bytes(self):
+        source = WEB_C.read_text(encoding="utf-8")
+        start = source.index('if (seq(method, "GET") && (seq(target, "/flash")')
+        route = source[start:source.index("return;", start)]
+        expected = [
+            "X-Frame-Options: DENY",
+            "Content-Security-Policy: frame-ancestors 'none'",
+            "Referrer-Policy: no-referrer",
+        ]
+        for header in expected:
+            self.assertIn(f'"{header}\\r\\n"', route)
+        elf, _ = self.build_with_collector(None)
+        wire_headers = (
+            "Content-Encoding: gzip\r\nCache-Control: no-cache\r\n"
+            "X-Frame-Options: DENY\r\n"
+            "Content-Security-Policy: frame-ancestors 'none'\r\n"
+            "Referrer-Policy: no-referrer\r\n"
+        ).encode("ascii")
+        self.assertIn(wire_headers, elf, "compiled extra_hdr must carry exact CRLF-delimited headers")
+        self.assertNotIn(b"X-Frame-Options: DENY", FLASH_HTML.read_bytes().split(b"<script", 1)[0],
+                         "browser meta tags are not a substitute for HTTP response headers")
+
     def test_page_is_offline_mobile_capable_and_has_the_required_consent_text(self):
         page = FLASH_HTML.read_text(encoding="utf-8")
         self.assertEqual(page.count("__S1_FLASH_COLLECTOR__"), 1)
@@ -181,12 +206,18 @@ class BuildAndStaticTests(unittest.TestCase):
         self.assertIn("我同意将选中的机内记录上传到项目采集服务器用于分析。", page)
         self.assertIn("不会自动上传照片，也不会删除卡上的文件", page)
         self.assertIn("建议填写拍摄条件", page)
+        self.assertIn("仅本标签页", page)
+        self.assertIn("上传授权码 / token（必填）", page)
         self.assertIn("/api/flash/v1/sessions", page)
         self.assertIn("Content-Type", page)
         self.assertIn("application/vnd.s1.sft", page)
         self.assertIn('"X-Flash-Meta"', page)
         self.assertIn("Authorization", page)
         self.assertIn("schema: 1", page)
+        self.assertIn("TIMEOUT_STATUS_MS = 8000;", page)
+        self.assertIn("TIMEOUT_LS_MS = 8000;", page)
+        self.assertIn("TIMEOUT_FILE_MS = 8000;", page)
+        self.assertIn("TIMEOUT_UPLOAD_MS = 20000;", page)
         self.assertNotIn("console.", page)
         self.assertNotIn("crypto.subtle", page)
         self.assertNotIn("DELETE", page)
@@ -234,16 +265,23 @@ class PureJsTests(unittest.TestCase):
 
 
 class CameraServer:
-    def __init__(self, files: dict[str, bytes], entries: list[dict], drive: str = "A", flash_page: bytes = b""):
+    def __init__(self, files: dict[str, bytes], entries: list[dict], drive: str = "A", flash_page: bytes = b"",
+                 faults: dict[str, str] | None = None):
         self.files = files
         self.entries = entries
         self.drive = drive
         self.flash_page = flash_page
+        self.faults = dict(faults or {})
+        self.release = threading.Event()
+        self.stream_cancelled = threading.Event()
+        self.stream_bytes = 0
         self.requests: list[dict] = []
         self.lock = threading.Lock()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, fmt, *args):
                 pass
 
@@ -265,9 +303,19 @@ class CameraServer:
                     ).encode()
                     self.send_body(200, "text/html; charset=utf-8", wrapper)
                 elif parsed.path == "/api/status":
+                    if outer.take_fault("status") == "hang":
+                        self.send_partial("application/json", 100, b'{"drive":"A"', outer.release)
+                        return
                     body = json.dumps({"bridge_ver": 6, "drive": outer.drive, "wifi_state": 3}).encode()
                     self.send_body(200, "application/json", body)
                 elif parsed.path == "/api/ls":
+                    ls_fault = outer.take_fault("ls")
+                    if ls_fault == "oversize":
+                        self.send_body(200, "application/json", b"[" + b" " * (1024 * 1024) + b"]")
+                        return
+                    if ls_fault == "hang":
+                        self.send_partial("application/json", 100, b'[{"name":"', outer.release)
+                        return
                     q = parse_qs(parsed.query, keep_blank_values=True)
                     if unquote(q.get("path", [""])[0]) != outer.drive + ":\\":
                         self.send_body(404, "application/json", b'{"error":"wrong root"}')
@@ -275,9 +323,18 @@ class CameraServer:
                         self.send_body(200, "application/json", json.dumps(outer.entries).encode())
                 elif parsed.path == "/api/file":
                     q = parse_qs(parsed.query, keep_blank_values=True)
-                    data = outer.files.get(unquote(q.get("path", [""])[0]))
+                    path = unquote(q.get("path", [""])[0])
+                    data = outer.files.get(path)
                     if data is None:
                         self.send_body(404, "text/plain", b"missing fixture")
+                    elif outer.faults.get(path.rsplit("\\", 1)[-1]) == "oversize_cl":
+                        self.send_partial("application/vnd.s1.sft", 16469, b"X" * 32, None)
+                    elif outer.faults.get(path.rsplit("\\", 1)[-1]) == "oversize_stream":
+                        self.send_endless_chunks()
+                    elif outer.faults.get(path.rsplit("\\", 1)[-1]) == "truncated":
+                        self.send_body(200, "application/vnd.s1.sft", data[:-20], content_length=len(data), partial=True)
+                    elif outer.faults.get(path.rsplit("\\", 1)[-1]) == "hang":
+                        self.send_partial("application/vnd.s1.sft", len(data), data[:20], outer.release)
                     else:
                         self.send_body(200, "application/vnd.s1.sft", data)
                 else:
@@ -293,13 +350,58 @@ class CameraServer:
                     outer.requests.append({"method": "DELETE", "target": self.path, "headers": dict(self.headers.items())})
                 self.send_body(405, "text/plain", b"read only")
 
-            def send_body(self, code: int, ctype: str, body: bytes):
+            def send_body(self, code: int, ctype: str, body: bytes, content_length: int | None = None, partial: bool = False):
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(content_length if content_length is not None else len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(body)
+                self.close_connection = True
+                try:
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    if partial:
+                        outer.stream_cancelled.set()
+
+            def send_partial(self, ctype: str, declared: int, prefix: bytes, release):
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(declared))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    self.wfile.write(prefix)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
+                if release is not None:
+                    release.wait(15)
+
+            def send_endless_chunks(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.s1.sft")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                chunk = b"A" * 4096
+                wire = b"%x\r\n" % len(chunk) + chunk + b"\r\n"
+                try:
+                    # Keep producing past the client limit so the only way to stop
+                    # the stream is the reader's cancel() (or the test teardown).
+                    for _ in range(8192):
+                        if outer.release.is_set():
+                            break
+                        self.wfile.write(wire)
+                        self.wfile.flush()
+                        outer.stream_bytes += len(chunk)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    outer.stream_cancelled.set()
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.httpd.server_address[1]
@@ -310,7 +412,16 @@ class CameraServer:
     def origin(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
+    def take_fault(self, key: str) -> str | None:
+        with self.lock:
+            mode = self.faults.get(key)
+            if mode and mode.endswith("_once"):
+                self.faults.pop(key, None)
+                return mode[:-5]
+            return mode
+
     def close(self):
+        self.release.set()
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=5)
@@ -325,6 +436,7 @@ class CollectorServer:
         self.stats_requests: list[dict] = []
         self.responses: list[int] = []
         self.success_counts: dict[str, int] = {}
+        self.release = threading.Event()
         self.lock = threading.Lock()
         outer = self
 
@@ -348,7 +460,10 @@ class CollectorServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if body:
-                    self.wfile.write(body)
+                    try:
+                        self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
 
             def do_OPTIONS(self):
                 with outer.lock:
@@ -385,6 +500,21 @@ class CollectorServer:
                     return
                 if attempt < len(plan):
                     failure = plan[attempt]
+                    if failure.get("mode") == "hang_body":
+                        with outer.lock:
+                            outer.responses.append(200)
+                        self.send_response(200)
+                        self.cors_headers()
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", "200")
+                        self.end_headers()
+                        try:
+                            self.wfile.write(b'{"id":"partial"')
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            return
+                        outer.release.wait(15)
+                        return
                     text = failure["body"]
                     text = text.replace("{TOKEN}", outer.token)
                     text = text.replace("{AUTH}", self.headers.get("Authorization", ""))
@@ -410,6 +540,7 @@ class CollectorServer:
         return f"http://127.0.0.1:{self.port}"
 
     def close(self):
+        self.release.set()
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join(timeout=5)
@@ -620,6 +751,170 @@ class BrowserEndToEndTests(unittest.TestCase):
         finally:
             camera.close()
 
+    def test_token_is_tab_scoped_and_origin_bound_without_cross_origin_authorization(self):
+        token_a = "s1-origin-A-secret-4f7c2d9e"
+        token_b = "s1-origin-B-secret-9b3e1a6d"
+        sft = make_sft(0x111111, 1, 1, 0)
+        name = "FL111111.SFT"
+        camera = CameraServer({"A:\\" + name: sft}, [
+            {"name": name, "size": len(sft), "dir": 0},
+        ])
+        collector_a = CollectorServer(token_a, {})
+        collector_b = CollectorServer(token_b, {})
+        try:
+            driver = (
+                ORIGIN_DRIVER
+                .replace("__ORIGIN_A__", json.dumps(collector_a.origin))
+                .replace("__ORIGIN_B__", json.dumps(collector_b.origin))
+                .replace("__TOKEN_A_B64__", json.dumps(base64.b64encode(token_a.encode()).decode("ascii")))
+                .replace("__TOKEN_B_B64__", json.dumps(base64.b64encode(token_b.encode()).decode("ascii")))
+            )
+            camera.flash_page = instrument(FLASH_HTML.read_text(encoding="utf-8"), driver)
+            screenshot = ROOT / "build/flash-test-artifacts/origin-bound-token.png"
+            proc = run_chrome(self.browser, camera.origin + "/__frame?w=390&h=900", screenshot)
+            dom = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            self.assertEqual(proc.returncode, 0, "Chrome failed: " + stderr[-1600:])
+            self.assertIn('data-test-status="pass"', dom, dom_error(dom) + "\n" + dom[-2500:])
+            self.assertFalse(token_a in dom or token_a in stderr, "token A leaked into browser output")
+            self.assertFalse(token_b in dom or token_b in stderr, "token B leaked into browser output")
+            self.assertEqual(len(collector_a.posts), 1, "origin A should receive only the token-A upload")
+            self.assertEqual(collector_a.posts[0]["headers"].get("authorization"), "Bearer " + token_a)
+            self.assertEqual(len(collector_b.posts), 1, "origin B should receive only the explicitly re-entered token-B upload")
+            self.assertEqual(collector_b.posts[0]["headers"].get("authorization"), "Bearer " + token_b)
+            for request in collector_b.preflights + collector_b.stats_requests + collector_b.posts:
+                self.assertNotIn(token_a, json.dumps({"target": request["target"], "headers": request["headers"]}, ensure_ascii=False),
+                                 "token A was sent to origin B")
+            for request in camera.requests:
+                wire = json.dumps({"target": request["target"], "headers": request["headers"]}, ensure_ascii=False)
+                self.assertNotIn(token_a, wire)
+                self.assertNotIn(token_b, wire)
+        finally:
+            camera.close()
+            collector_a.close()
+            collector_b.close()
+
+    def test_upload_timeout_bounded_receipts_errors_and_busy_unlock(self):
+        token = "s1-timeout-secret-5e2c7b93"
+        sft = make_sft(0x222222, 2, 1, 0)
+        name = "FL222222.SFT"
+        sha = hashlib.sha256(sft).hexdigest()
+        huge_receipt = json.dumps({"id": "x" * 5000, "sha256": sha})
+        bad_ct = json.dumps({"id": "rec-text", "sha256": sha})
+        bad_id = json.dumps({"id": "x" * 129, "sha256": sha})
+        plan = [
+            {"mode": "hang_body"},
+            {"status": 200, "ctype": "application/json", "body": huge_receipt},
+            {"status": 200, "ctype": "text/html", "body": bad_ct},
+            {"status": 200, "ctype": "application/json", "body": bad_id},
+            {"status": 500, "ctype": "text/plain", "body": "upload error " + token + " " + "E" * 5000},
+        ]
+        collector = CollectorServer(token, {sha: plan})
+        camera = CameraServer({"A:\\" + name: sft}, [{"name": name, "size": len(sft), "dir": 0}])
+        try:
+            page = FLASH_HTML.read_text(encoding="utf-8")
+            self.assertIn("var TIMEOUT_UPLOAD_MS = 20000;", page)
+            # Exercise the real AbortController path without making the suite sit
+            # for twenty seconds; production values are pinned by the static test.
+            page = page.replace("var TIMEOUT_UPLOAD_MS = 20000;", "var TIMEOUT_UPLOAD_MS = 700;")
+            driver = (
+                UPLOAD_FAULT_DRIVER
+                .replace("__COLLECTOR_ORIGIN__", json.dumps(collector.origin))
+                .replace("__TOKEN_B64__", json.dumps(base64.b64encode(token.encode()).decode("ascii")))
+            )
+            camera.flash_page = instrument(page, driver)
+            screenshot = ROOT / "build/flash-test-artifacts/upload-faults.png"
+            proc = run_chrome(self.browser, camera.origin + "/__frame?w=390&h=900", screenshot)
+            dom = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            self.assertEqual(proc.returncode, 0, "Chrome failed: " + stderr[-1600:])
+            self.assertIn('data-test-status="pass"', dom, dom_error(dom) + "\n" + dom[-3000:])
+            self.assertFalse(token in dom or token in stderr, "token leaked into browser output")
+            self.assertEqual(len(collector.posts), 6, "hang + four rejected responses + success")
+            self.assertEqual(collector.responses, [200, 200, 200, 200, 500, 201])
+            for post in collector.posts:
+                self.assertEqual(post["target"], "/api/flash/v1/sessions")
+                self.assertEqual(post["headers"].get("authorization"), "Bearer " + token)
+                self.assertNotIn(token, post["target"])
+            self.assertEqual(collector.success_counts.get(sha), 1, "final retry should succeed exactly once")
+        finally:
+            camera.close()
+            collector.close()
+
+    def test_oversize_catalog_entry_stream_limit_truncation_and_file_timeout(self):
+        valid = make_sft(0x333333, 1, 1, 0)
+        names = {
+            "valid": "FL111111.SFT",
+            "oversize_cl": "FL222222.SFT",
+            "oversize_stream": "FL333333.SFT",
+            "truncated": "FL444444.SFT",
+            "hang": "FL555555.SFT",
+        }
+        files = {"A:\\" + name: valid for name in names.values()}
+        entries = [{"name": name, "size": len(valid), "dir": 0} for name in names.values()]
+        entries += [
+            {"name": "FL888881.SFT", "size": 83, "dir": 0},
+            {"name": "FL888882.SFT", "size": 16469, "dir": 0},
+            {"name": "FL888883.SFT", "size": "116", "dir": 0},
+            {"name": "FL888884.SFT", "size": 116.5, "dir": 0},
+            {"name": "FL888885.SFT", "size": 116, "dir": "0"},
+        ]
+        faults = {
+            names["oversize_cl"]: "oversize_cl",
+            names["oversize_stream"]: "oversize_stream",
+            names["truncated"]: "truncated",
+            names["hang"]: "hang",
+        }
+        camera = CameraServer(files, entries, faults=faults)
+        try:
+            page = FLASH_HTML.read_text(encoding="utf-8")
+            self.assertIn("var TIMEOUT_FILE_MS = 8000;", page)
+            page = page.replace("var TIMEOUT_FILE_MS = 8000;", "var TIMEOUT_FILE_MS = 2000;")
+            driver = CAMERA_FAULT_DRIVER.replace("__NAMES__", json.dumps(names))
+            camera.flash_page = instrument(page, driver)
+            screenshot = ROOT / "build/flash-test-artifacts/camera-faults.png"
+            proc = run_chrome(self.browser, camera.origin + "/__frame?w=390&h=900", screenshot)
+            dom = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            self.assertEqual(proc.returncode, 0, "Chrome failed: " + stderr[-1600:])
+            self.assertIn('data-test-status="pass"', dom, dom_error(dom) + "\n" + dom[-3000:])
+            targets = [request["target"] for request in camera.requests]
+            self.assertFalse(any("FL88888" in target for target in targets),
+                             "a directory entry with invalid size/dir type must never be read")
+            self.assertTrue(camera.stream_cancelled.wait(timeout=5),
+                            "oversize SFT reader did not cancel the still-running response stream")
+            self.assertGreater(camera.stream_bytes, 16468)
+        finally:
+            camera.close()
+
+    def test_status_timeout_and_oversize_directory_json_are_retryable(self):
+        cases = [
+            ("status timeout", {"status": "hang_once"}, ["超时"], "/api/status"),
+            ("oversize directory", {"ls": "oversize_once"}, ["1048576", "上限"], "/api/ls"),
+        ]
+        for label, faults, expected, target in cases:
+            with self.subTest(label=label):
+                camera = CameraServer({}, [], faults=faults)
+                try:
+                    page = FLASH_HTML.read_text(encoding="utf-8")
+                    self.assertIn("var TIMEOUT_STATUS_MS = 8000;", page)
+                    self.assertIn("var TIMEOUT_LS_MS = 8000;", page)
+                    page = page.replace("var TIMEOUT_STATUS_MS = 8000;", "var TIMEOUT_STATUS_MS = 900;")
+                    page = page.replace("var TIMEOUT_LS_MS = 8000;", "var TIMEOUT_LS_MS = 900;")
+                    driver = STATUS_RETRY_DRIVER.replace("__EXPECT__", json.dumps(expected))
+                    camera.flash_page = instrument(page, driver)
+                    screenshot = ROOT / ("build/flash-test-artifacts/" + label.replace(" ", "-") + ".png")
+                    proc = run_chrome(self.browser, camera.origin + "/__frame?w=390&h=900", screenshot)
+                    dom = proc.stdout.decode("utf-8", errors="replace")
+                    stderr = proc.stderr.decode("utf-8", errors="replace")
+                    self.assertEqual(proc.returncode, 0, "Chrome failed: " + stderr[-1600:])
+                    self.assertIn('data-test-status="pass"', dom, dom_error(dom) + "\n" + dom[-2600:])
+                    hits = [request for request in camera.requests
+                            if request["target"] == target or request["target"].startswith(target + "?")]
+                    self.assertGreaterEqual(len(hits), 2, "the user-visible retry must perform a fresh request")
+                finally:
+                    camera.close()
+
 
 MAIN_DRIVER = r'''
 (async function () {
@@ -692,7 +987,9 @@ MAIN_DRIVER = r'''
     must(document.getElementById("collectorHost").textContent.trim() === expectedHost, "top collector host wrong");
     must(!document.getElementById("settings").open, "settings should close after save");
     must(localStorage.getItem("s1_flash_collector_v1") === COLLECTOR_ORIGIN, "collector not persisted");
-    must(localStorage.getItem("s1_flash_token_v1") === TOKEN, "token not persisted locally");
+    must(localStorage.getItem("s1_flash_token_v1") === null, "token must never be persisted in localStorage");
+    const savedRecord = JSON.parse(sessionStorage.getItem("s1_flash_token_v1"));
+    must(savedRecord.origin === COLLECTOR_ORIGIN && savedRecord.token === TOKEN, "session token is not bound to its origin");
     must(!document.body.innerText.includes(TOKEN), "token visible in page text");
     must(!document.documentElement.outerHTML.includes(TOKEN), "token visible in DOM source");
 
@@ -756,7 +1053,8 @@ MAIN_DRIVER = r'''
     await sleep(0);
     document.getElementById("clearToken").click();
     must(document.getElementById("uploadToken").value === "", "token input was not cleared");
-    must(localStorage.getItem("s1_flash_token_v1") === null, "stored token was not removed");
+    must(localStorage.getItem("s1_flash_token_v1") === null, "token must remain absent from localStorage");
+    must(sessionStorage.getItem("s1_flash_token_v1") === null, "session token was not removed");
     must(document.getElementById("collectorHost").textContent.trim() === expectedHost, "clearing token changed the host");
     document.getElementById("settings").open = false;
     must(document.documentElement.scrollWidth <= window.innerWidth + 1, "horizontal overflow at width " + window.innerWidth);
@@ -770,6 +1068,359 @@ MAIN_DRIVER = r'''
     REPORT.body.dataset.testError = message.slice(0, 1500);
     REPORT.body.dataset.testStatus = "fail";
     REPORT.title = "S1_FLASH_E2E_FAIL";
+  }
+})();
+'''
+
+
+ORIGIN_DRIVER = r'''
+(async function () {
+  "use strict";
+  const REPORT = (window === window.top) ? document : parent.document;
+  const ORIGIN_A = __ORIGIN_A__;
+  const ORIGIN_B = __ORIGIN_B__;
+  const TOKEN_A = atob(__TOKEN_A_B64__);
+  const TOKEN_B = atob(__TOKEN_B_B64__);
+  const KEY = "s1_flash_token_v1";
+  const NAME = "FL111111.SFT";
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const card = (name) => document.querySelector('#fileList .file-card[data-file="' + name + '"]');
+  const setValue = (id, value) => {
+    const el = document.getElementById(id);
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  async function waitFor(fn, label, limit) {
+    for (let i = 0; i < (limit || 600); i++) {
+      let ok = false;
+      try { ok = !!fn(); } catch (_) {}
+      if (ok) return;
+      await sleep(25);
+    }
+    throw new Error("timeout: " + label);
+  }
+  async function stats(origin) {
+    const response = await fetch(origin + "/__stats", { cache: "no-store", credentials: "omit" });
+    if (!response.ok) throw new Error("stats HTTP " + response.status);
+    return response.json();
+  }
+  function must(condition, message) { if (!condition) throw new Error(message); }
+  function tokenRecord() { return JSON.parse(sessionStorage.getItem(KEY) || "null"); }
+  async function waitUploadSuccess() {
+    await waitFor(() => document.body.dataset.uploading === "false" &&
+                         card(NAME).dataset.upload === "success", "upload success");
+  }
+  try {
+    await waitFor(() => (document.body.dataset.app === "ready" && document.body.dataset.validation === "done") ||
+                         document.body.dataset.app === "error", "initial load");
+    must(document.body.dataset.app === "ready", "camera error: " + document.getElementById("cameraAlertMsg").textContent);
+    const input = document.getElementById("uploadToken");
+    const uploadButton = document.getElementById("uploadBtn");
+    let phase = sessionStorage.getItem("__s1_origin_phase") || "start";
+    if (phase === "start") {
+      let row = card(NAME);
+      must(row && row.dataset.validation === "valid", "fixture not valid");
+      row.querySelector(".pick").click();
+      document.getElementById("consent").click();
+      must(uploadButton.disabled, "upload enabled without collector/token");
+      document.getElementById("collectorChip").click();
+      setValue("collectorBase", ORIGIN_A);
+      setValue("uploadToken", TOKEN_A);
+      document.getElementById("saveSettings").click();
+      await sleep(0);
+      must(localStorage.getItem("s1_flash_collector_v1") === ORIGIN_A, "base A not saved");
+      must(localStorage.getItem(KEY) === null, "token persisted in localStorage");
+      let record = tokenRecord();
+      must(record && record.origin === ORIGIN_A && record.token === TOKEN_A, "session token A is not origin-bound");
+      must(!uploadButton.disabled, "upload not enabled with token A");
+      must(!document.documentElement.outerHTML.includes(TOKEN_A), "token A visible in DOM");
+      sessionStorage.setItem("__s1_origin_phase", "after-reload");
+      location.reload();
+      return;
+    }
+    must(phase === "after-reload", "unexpected driver phase");
+    must(localStorage.getItem("s1_flash_collector_v1") === ORIGIN_A, "base A did not survive reload");
+    must(localStorage.getItem(KEY) === null, "token persisted in localStorage after reload");
+    let restored = tokenRecord();
+    must(restored && restored.origin === ORIGIN_A && restored.token === TOKEN_A, "session token A did not survive reload");
+    must(input.value === TOKEN_A, "matching-origin token was not restored after reload");
+    let row = card(NAME);
+    row.querySelector(".pick").click();
+    document.getElementById("consent").click();
+    must(!uploadButton.disabled, "restored matching-origin token cannot be used");
+    uploadButton.click();
+    must(document.body.dataset.uploading === "true", "upload to origin A did not start");
+    await waitUploadSuccess();
+    must((await stats(ORIGIN_A)).posts === 1, "origin A did not receive the restored-token upload");
+
+    row = card(NAME);
+    row.querySelector(".pick").click();
+    if (!document.getElementById("consent").checked) document.getElementById("consent").click();
+    await sleep(0);
+    must(!uploadButton.disabled, "token A unexpectedly unusable before origin change");
+    document.getElementById("collectorChip").click();
+    setValue("collectorBase", ORIGIN_A.replace("http://", "https://"));
+    must(input.value === "", "protocol change did not clear the token input");
+    must(sessionStorage.getItem(KEY) === null, "protocol change did not clear session token");
+    must(uploadButton.disabled, "upload enabled after a protocol-only origin change");
+
+    setValue("collectorBase", ORIGIN_A);
+    setValue("uploadToken", TOKEN_A);
+    document.getElementById("saveSettings").click();
+    await sleep(0);
+    restored = tokenRecord();
+    must(restored && restored.origin === ORIGIN_A && restored.token === TOKEN_A, "token A could not be re-entered");
+    must(!uploadButton.disabled, "token A re-entry did not enable upload");
+
+    document.getElementById("collectorChip").click();
+    setValue("collectorBase", ORIGIN_B);
+    must(input.value === "", "port/origin change did not clear the token input");
+    must(sessionStorage.getItem(KEY) === null, "port/origin change did not clear session token");
+    must(uploadButton.disabled, "upload enabled after port/origin change");
+    // Simulate a leftover old-origin value arriving without an input event.
+    // Saving to B must discard it instead of treating it as B's credential.
+    input.value = TOKEN_A;
+    document.getElementById("saveSettings").click();
+    await sleep(0);
+    must(input.value === "", "old-origin token input was not cleared while saving B");
+    must(sessionStorage.getItem(KEY) === null, "old-origin token was re-saved for B");
+    must(localStorage.getItem("s1_flash_collector_v1") === ORIGIN_B, "base B not saved");
+    must(uploadButton.disabled, "upload enabled after B rejected the stale token");
+    uploadButton.click();
+    await sleep(350);
+    let statsB = await stats(ORIGIN_B);
+    must(statsB.posts === 0, "a POST carrying the origin-A token reached origin B");
+    must(statsB.preflights === 0, "a preflight for a stale-token upload reached origin B");
+
+    document.getElementById("settings").open = true;
+    setValue("uploadToken", TOKEN_B);
+    document.getElementById("saveSettings").click();
+    await sleep(0);
+    let recordB = tokenRecord();
+    must(recordB && recordB.origin === ORIGIN_B && recordB.token === TOKEN_B, "explicit token B was not bound to B");
+    must(!uploadButton.disabled, "explicit token B did not enable upload");
+    uploadButton.click();
+    must(document.body.dataset.uploading === "true", "upload to origin B did not start");
+    await waitUploadSuccess();
+    must((await stats(ORIGIN_A)).posts === 1, "origin A received more than its own upload");
+    statsB = await stats(ORIGIN_B);
+    must(statsB.posts === 1, "origin B did not receive exactly the token-B upload");
+    must(localStorage.getItem(KEY) === null, "token leaked back into localStorage");
+    must(!document.documentElement.outerHTML.includes(TOKEN_A) && !document.body.innerText.includes(TOKEN_A), "token A leaked into visible DOM");
+    must(!document.documentElement.outerHTML.includes(TOKEN_B) && !document.body.innerText.includes(TOKEN_B), "token B leaked into visible DOM");
+    const urls = performance.getEntriesByType("resource").map((entry) => entry.name).join(" ");
+    must(!urls.includes(TOKEN_A) && !urls.includes(TOKEN_B), "a token leaked into a resource URL");
+    REPORT.body.dataset.testStatus = "pass";
+    REPORT.title = "S1_FLASH_ORIGIN_PASS";
+  } catch (err) {
+    let message = String(err && err.stack || err);
+    message = message.split(TOKEN_A).join("[redacted]").split(TOKEN_B).join("[redacted]");
+    REPORT.body.dataset.testError = message.slice(0, 1500);
+    REPORT.body.dataset.testStatus = "fail";
+    REPORT.title = "S1_FLASH_ORIGIN_FAIL";
+  }
+})();
+'''
+
+
+UPLOAD_FAULT_DRIVER = r'''
+(async function () {
+  "use strict";
+  const REPORT = (window === window.top) ? document : parent.document;
+  const COLLECTOR_ORIGIN = __COLLECTOR_ORIGIN__;
+  const TOKEN = atob(__TOKEN_B64__);
+  const NAME = "FL222222.SFT";
+  const KEY = "s1_flash_token_v1";
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const card = () => document.querySelector('#fileList .file-card[data-file="' + NAME + '"]');
+  const setValue = (id, value) => {
+    const el = document.getElementById(id);
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  async function waitFor(fn, label, limit) {
+    for (let i = 0; i < (limit || 800); i++) {
+      let ok = false;
+      try { ok = !!fn(); } catch (_) {}
+      if (ok) return;
+      await sleep(25);
+    }
+    throw new Error("timeout: " + label + ": " + card().innerText.slice(0, 300));
+  }
+  function must(condition, message) { if (!condition) throw new Error(message); }
+  function sessionRecord() { return JSON.parse(sessionStorage.getItem(KEY) || "null"); }
+  function assertNoLeak(label) {
+    must(!document.documentElement.outerHTML.includes(TOKEN) && !document.body.innerText.includes(TOKEN),
+         "token leaked after " + label);
+  }
+  function assertUnlocked(label) {
+    must(document.body.dataset.uploading === "false", label + ": busy state stuck");
+    for (const id of ["saveSettings", "clearToken", "collectorBase", "uploadToken", "refreshFiles", "retryList"]) {
+      must(!document.getElementById(id).disabled, label + ": control still disabled: " + id);
+    }
+    const retry = card().querySelector(".retry-btn");
+    must(!retry.hidden && !retry.disabled, label + ": retry button unavailable");
+  }
+  async function retryExpect(pattern, label) {
+    card().querySelector(".retry-btn").click();
+    must(document.body.dataset.uploading === "true", label + ": retry did not enter busy state");
+    await waitFor(() => document.body.dataset.uploading === "false" && card().dataset.upload === "error", label);
+    must(pattern.test(card().innerText), label + ": wrong error: " + card().innerText.slice(0, 500));
+    assertUnlocked(label);
+    assertNoLeak(label);
+  }
+  try {
+    await waitFor(() => (document.body.dataset.app === "ready" && document.body.dataset.validation === "done") ||
+                         document.body.dataset.app === "error", "initial load");
+    must(document.body.dataset.app === "ready", "camera error: " + document.getElementById("cameraAlertMsg").textContent);
+    let row = card();
+    must(row && row.dataset.validation === "valid", "fixture not valid");
+    row.querySelector(".pick").click();
+    document.getElementById("consent").click();
+    document.getElementById("collectorChip").click();
+    setValue("collectorBase", COLLECTOR_ORIGIN);
+    setValue("uploadToken", TOKEN);
+    document.getElementById("saveSettings").click();
+    await sleep(0);
+    must(!document.getElementById("uploadBtn").disabled, "upload not enabled");
+    document.getElementById("uploadBtn").click();
+    must(document.body.dataset.uploading === "true", "first upload did not start");
+    for (const id of ["saveSettings", "clearToken", "collectorBase", "uploadToken", "refreshFiles", "retryList"]) {
+      must(document.getElementById(id).disabled, "control not disabled while busy: " + id);
+    }
+    // Bypass disabled controls with synthetic events: handlers must still refuse
+    // to mutate settings, token, or the live file list during the batch.
+    document.getElementById("clearToken").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.getElementById("refreshFiles").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.getElementById("settingsForm").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await sleep(0);
+    must(document.getElementById("uploadToken").value === TOKEN, "busy clear/save changed the token input");
+    const held = sessionRecord();
+    must(held && held.token === TOKEN && held.origin === COLLECTOR_ORIGIN, "busy clear/save changed session token");
+    must(document.querySelectorAll("#fileList .file-card").length === 1, "busy refresh mutated the file list");
+    must(document.body.dataset.uploading === "true", "busy guard released the batch");
+
+    await waitFor(() => document.body.dataset.uploading === "false" && card().dataset.upload === "error", "hang timeout");
+    must(card().innerText.includes("超时"), "timed-out receipt did not explain timeout: " + card().innerText);
+    assertUnlocked("timeout");
+    assertNoLeak("timeout");
+    must(!document.getElementById("settings").open || document.getElementById("settings").open, "settings state sanity");
+
+    await retryExpect(/4096|上限/, "oversize receipt");
+    await retryExpect(/Content-Type.*JSON/, "non-JSON receipt type");
+    await retryExpect(/128/, "oversize receipt id");
+    await retryExpect(/4096|上限/, "oversize error body");
+
+    row = card();
+    row.querySelector(".retry-btn").click();
+    must(document.body.dataset.uploading === "true", "final retry did not enter busy state");
+    await waitFor(() => document.body.dataset.uploading === "false" && card().dataset.upload === "success", "final success");
+    must(card().innerText.includes("上传成功"), "successful retry did not render receipt");
+    must(document.body.dataset.uploading === "false", "busy state stuck after success");
+    for (const id of ["saveSettings", "clearToken", "collectorBase", "uploadToken", "refreshFiles", "retryList"]) {
+      must(!document.getElementById(id).disabled, "control still disabled after success: " + id);
+    }
+    must(document.getElementById("uploadToken").value === TOKEN, "successful batch lost token unexpectedly");
+    assertNoLeak("success");
+    REPORT.body.dataset.testStatus = "pass";
+    REPORT.title = "S1_FLASH_FAULTS_PASS";
+  } catch (err) {
+    let message = String(err && err.stack || err).split(TOKEN).join("[redacted]");
+    REPORT.body.dataset.testError = message.slice(0, 1800);
+    REPORT.body.dataset.testStatus = "fail";
+    REPORT.title = "S1_FLASH_FAULTS_FAIL";
+  }
+})();
+'''
+
+
+CAMERA_FAULT_DRIVER = r'''
+(async function () {
+  "use strict";
+  const REPORT = (window === window.top) ? document : parent.document;
+  const NAMES = __NAMES__;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const card = (name) => document.querySelector('#fileList .file-card[data-file="' + name + '"]');
+  async function waitFor(fn, label, limit) {
+    for (let i = 0; i < (limit || 1000); i++) {
+      let ok = false;
+      try { ok = !!fn(); } catch (_) {}
+      if (ok) return;
+      await sleep(25);
+    }
+    throw new Error("timeout: " + label + " app=" + document.body.dataset.app +
+                    " validation=" + document.body.dataset.validation);
+  }
+  function must(condition, message) { if (!condition) throw new Error(message); }
+  try {
+    await waitFor(() => (document.body.dataset.app === "ready" && document.body.dataset.validation === "done") ||
+                         document.body.dataset.app === "error", "camera validation");
+    must(document.body.dataset.app === "ready", "camera error: " + document.getElementById("cameraAlertMsg").textContent);
+    const visible = Array.from(document.querySelectorAll("#fileList .file-card")).map((row) => row.dataset.file).sort();
+    must(JSON.stringify(visible) === JSON.stringify(Object.values(NAMES).sort()),
+         "catalog-invalid entries were rendered or candidates missing: " + visible.join(","));
+    const good = card(NAMES.valid);
+    must(good.dataset.validation === "valid" && !good.querySelector(".pick").disabled, "control file should be valid");
+    const expectations = [
+      [NAMES.oversize_cl, /Content-Length/, /16469|16468|超限|范围/],
+      [NAMES.oversize_stream, /16468|上限/, /读取失败/],
+      [NAMES.truncated, /截断|中断|长度不符/, /读取失败/],
+      [NAMES.hang, /超时/, /读取失败/],
+    ];
+    for (const [name, why, prefix] of expectations) {
+      const row = card(name);
+      must(row && row.dataset.validation === "invalid", name + " should be invalid, got " + (row && row.dataset.validation));
+      must(row.querySelector(".pick").disabled, name + ": invalid row still selectable");
+      must(why.test(row.innerText) && prefix.test(row.innerText), name + ": unexpected error: " + row.innerText);
+    }
+    must(!document.getElementById("refreshFiles").disabled, "refresh locked by invalid camera responses");
+    must(!document.body.dataset.uploading || document.body.dataset.uploading === "false", "file validation set busy state");
+    REPORT.body.dataset.testStatus = "pass";
+    REPORT.title = "S1_FLASH_CAMERA_FAULTS_PASS";
+  } catch (err) {
+    REPORT.body.dataset.testError = String(err && err.stack || err).slice(0, 1800);
+    REPORT.body.dataset.testStatus = "fail";
+    REPORT.title = "S1_FLASH_CAMERA_FAULTS_FAIL";
+  }
+})();
+'''
+
+
+STATUS_RETRY_DRIVER = r'''
+(async function () {
+  "use strict";
+  const REPORT = (window === window.top) ? document : parent.document;
+  const EXPECT = __EXPECT__;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function waitFor(fn, label, limit) {
+    for (let i = 0; i < (limit || 1000); i++) {
+      let ok = false;
+      try { ok = !!fn(); } catch (_) {}
+      if (ok) return;
+      await sleep(25);
+    }
+    throw new Error("timeout: " + label + " app=" + document.body.dataset.app + " msg=" + document.getElementById("cameraAlertMsg").textContent);
+  }
+  function must(condition, message) { if (!condition) throw new Error(message); }
+  try {
+    await waitFor(() => document.body.dataset.app === "error", "camera request failure");
+    const alert = document.getElementById("cameraAlert");
+    const message = document.getElementById("cameraAlertMsg").textContent;
+    must(!alert.hidden, "camera alert hidden after timeout/limit");
+    for (const part of EXPECT) must(message.includes(part), "missing error detail '" + part + "': " + message);
+    must(!document.getElementById("retryList").disabled, "camera retry button disabled");
+    must(!document.getElementById("refreshFiles").disabled, "camera refresh button disabled");
+    must(document.body.dataset.uploading === "false", "camera failure locked busy state");
+    document.getElementById("retryList").click();
+    await waitFor(() => document.body.dataset.app === "ready" && document.body.dataset.validation === "done", "camera retry");
+    must(alert.hidden, "camera alert stayed visible after successful retry");
+    must(!document.getElementById("emptyState").hidden, "empty directory did not render after retry");
+    REPORT.body.dataset.testStatus = "pass";
+    REPORT.title = "S1_FLASH_STATUS_RETRY_PASS";
+  } catch (err) {
+    REPORT.body.dataset.testError = String(err && err.stack || err).slice(0, 1800);
+    REPORT.body.dataset.testStatus = "fail";
+    REPORT.title = "S1_FLASH_STATUS_RETRY_FAIL";
   }
 })();
 '''
@@ -836,7 +1487,7 @@ function makeSft(o) {
   W(20, o.tag === undefined ? 3 : o.tag);
   W(24, 0); W(28, 0); W(32, 0); W(36, 0); W(40, 1000); W(44, 1000);
   W(48, declared); W(52, o.flags === undefined ? 0 : o.flags);
-  W(56, 0); W(60, 1000); W(64, 0x00010001); W(68, 0x00020004); W(72, 0); W(76, 0);
+  W(56, 0); W(60, 1000); W(64, 0x00010001); W(68, 0x00020004); W(72, o.options === undefined ? 0 : o.options); W(76, 0);
   for (let i = 0; i < count; i++) W(80 + i * 32 + 8, 1);
   let crc = refCrc32(new Uint8Array(buf, 0, buf.byteLength - 4));
   if (o.corruptCrc) crc ^= 1;
@@ -866,6 +1517,23 @@ const mixed = [
 ];
 assert.deepEqual(C.filterFlashEntries(mixed).map(e => e.name), ["FL1A2B3C.SFT"]);
 assert.deepEqual(C.filterFlashEntries(null), []);
+const badSizes = [
+  {name: "FL100001.SFT", size: 83, dir: 0},
+  {name: "FL100002.SFT", size: 16469, dir: 0},
+  {name: "FL100003.SFT", size: "116", dir: 0},
+  {name: "FL100004.SFT", size: 116.5, dir: 0},
+  {name: "FL100005.SFT", size: NaN, dir: 0},
+  {name: "FL100006.SFT", size: Infinity, dir: 0},
+  {name: "FL100007.SFT", size: 116, dir: 1},
+  {name: "FL100008.SFT", size: 116, dir: true},
+  {name: "FL100009.SFT", size: 116, dir: "0"},
+  {name: "FL10000A.SFT", size: 116},
+];
+assert.deepEqual(C.filterFlashEntries(badSizes), []);
+assert.deepEqual(C.filterFlashEntries([
+  {name: "FL10000B.SFT", size: 84, dir: 0},
+  {name: "FL10000C.SFT", size: 16468, dir: 0},
+]).map(e => e.name), ["FL10000B.SFT", "FL10000C.SFT"]);
 
 // Camera URL building and strict A/B drive selection.
 assert.equal(C.driveRoot("A"), "A:\\");
@@ -889,6 +1557,11 @@ assert.equal(ok.info.session, 0xabcdef01);
 assert.equal(ok.info.flagsSummary, "flags 0x0C · 尺寸改变 / 无效照片回调");
 assert.equal(C.validateSft1(makeSft({count: 0})).ok, true, "zero-event structurally valid SFT1");
 assert.equal(C.validateSft1(makeSft({count: 512})).ok, true, "512-event max");
+assert.equal(C.validateSft1(makeSft({flags: 0xFF, options: 0x0F})).ok, true, "flags/options upper bounds are valid");
+assert.equal(C.validateSft1(makeSft({flags: 0, options: 0})).ok, true, "flags/options lower bounds are valid");
+for (const o of [{flags: 0x100}, {flags: 0xFFFFFFFF}, {options: 0x10}, {options: 0xFFFFFFFF}]) {
+  const boundBad = C.validateSft1(makeSft(o)); assert.equal(boundBad.ok, false, JSON.stringify(o)); assert.match(boundBad.error, /flags|options/);
+}
 assert.equal(C.describeFlags(0).text, "flags 0x00 · 正常");
 assert.deepEqual(C.describeFlags(0x0c).names, ["尺寸改变", "无效照片回调"]);
 assert.match(C.describeFlags(0x100).text, /其他标志位 0x100/);
@@ -913,6 +1586,11 @@ assert.equal(u.ok, true); assert.equal(u.endpoint, "https://collect.example.org/
 u = C.validateCollectorBase(" http://127.0.0.1:4321/base/ ");
 assert.equal(u.ok, true); assert.equal(u.endpoint, "http://127.0.0.1:4321/base/api/flash/v1/sessions"); assert.equal(u.host, "127.0.0.1:4321");
 assert.equal(C.validateCollectorBase("HTTP://LOCALHOST:9000").ok, true);
+assert.equal(C.validateCollectorBase("http://127.0.0.1:4321").origin, "http://127.0.0.1:4321");
+assert.equal(C.validateCollectorBase("https://127.0.0.1:4321").origin, "https://127.0.0.1:4321");
+assert.equal(C.validateCollectorBase("https://127.0.0.1:4322").origin, "https://127.0.0.1:4322");
+assert.notEqual(C.validateCollectorBase("http://127.0.0.1:4321").origin, C.validateCollectorBase("https://127.0.0.1:4321").origin);
+assert.notEqual(C.validateCollectorBase("https://127.0.0.1:4321").origin, C.validateCollectorBase("https://127.0.0.1:4322").origin);
 for (const value of ["", "   ", "not a url", "ftp://example.org", "http://example.org", "http://127.0.0.1.evil", "http://127.0.0.2", "https://user:pass@example.org", "https://example.org/?token=x", "https://example.org/#x", "https://example.org/?", "https://example.org/#"]) {
   let rejected = C.validateCollectorBase(value);
   assert.equal(rejected.ok, false, value);
@@ -956,6 +1634,17 @@ const sha = "A".repeat(64);
 let receipt = C.parseReceipt(JSON.stringify({id: "rec-1", sha256: sha, duplicate: true}));
 assert.equal(receipt.ok, true); assert.equal(receipt.receipt.id, "rec-1"); assert.equal(receipt.receipt.sha256, "a".repeat(64)); assert.equal(receipt.receipt.duplicate, true);
 for (const raw of ["", "not json", "[]", "{}", JSON.stringify({id: "x"}), JSON.stringify({id: "x", sha256: "bad"})]) assert.equal(C.parseReceipt(raw).ok, false, raw);
+assert.equal(C.parseReceipt(JSON.stringify({id: "x".repeat(128), sha256: sha}), "application/json; charset=utf-8").ok, true, "128-char id is valid");
+assert.equal(C.parseReceipt(JSON.stringify({id: "x".repeat(129), sha256: sha}), "application/json").ok, false, "129-char id rejected");
+assert.equal(C.parseReceipt(JSON.stringify({id: "rec-1", sha256: sha}), "application/problem+json").ok, true, "+json receipt accepted");
+for (const ctype of ["text/plain", "text/html", "application/json<script>", "", null]) {
+  assert.equal(C.parseReceipt(JSON.stringify({id: "rec-1", sha256: sha}), ctype).ok, false, "non-JSON receipt Content-Type: " + ctype);
+}
+assert.equal(C.isJsonContentType("application/json; charset=utf-8"), true);
+assert.equal(C.isJsonContentType("text/plain"), false);
+assert.equal(C.parseReceipt(JSON.stringify({id: "rec-1", sha256: sha}) + " trailing", "application/json").ok, false, "trailing non-JSON rejected");
+assert.equal(C.parseReceipt(" ".repeat(4097) + JSON.stringify({id: "rec-1", sha256: sha}), "application/json").ok, false, "oversized receipt rejected by parser");
+assert.equal(C.redactSecret(C.parseReceipt(JSON.stringify({id: secret, sha256: sha}), "application/json").receipt.id, secret), "[已隐藏]", "receipt id is redacted before display");
 
 console.log("pure-js-ok");
 '''

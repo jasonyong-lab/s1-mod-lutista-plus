@@ -924,7 +924,10 @@ static void handle_client(int cfd) {
     /* GET /flash (or /flash.html) -> gzipped offline FLASH wireless-upload page */
     if (seq(method, "GET") && (seq(target, "/flash") || seq(target, "/flash.html"))) {
         send_http_resp_ex(cfd, "200 OK", "text/html; charset=utf-8",
-                          "Content-Encoding: gzip\r\nCache-Control: no-cache\r\n",
+                          "Content-Encoding: gzip\r\nCache-Control: no-cache\r\n"
+                          "X-Frame-Options: DENY\r\n"
+                          "Content-Security-Policy: frame-ancestors 'none'\r\n"
+                          "Referrer-Policy: no-referrer\r\n",
                           k_flash_html_gz, (uint32_t)sizeof(k_flash_html_gz));
         return;
     }

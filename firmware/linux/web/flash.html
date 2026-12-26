@@ -262,7 +262,7 @@ svg{display:block}
     <summary>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.94 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.01A1.7 1.7 0 0 0 10 3.04V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.01A1.7 1.7 0 0 0 20.96 10H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
       连接设置
-      <span class="sum-extra">默认收起 · 仅保存在本机浏览器</span>
+      <span class="sum-extra">默认收起 · 地址留本机，授权码仅本标签页</span>
     </summary>
     <div class="settings-body">
       <form id="settingsForm" novalidate>
@@ -273,9 +273,9 @@ svg{display:block}
             <p class="field-hint">公网必须是 HTTPS；仅本机联调允许 http://127.0.0.1 或 http://localhost。可带路径前缀，不要带查询参数。</p>
           </div>
           <div class="field">
-            <label for="uploadToken">上传授权码 / token（可选）</label>
-            <input id="uploadToken" name="uploadToken" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="留空则不携带 Authorization">
-            <p class="field-hint">仅以 <code>Authorization: Bearer</code> 发给上方采集主机；不会放进 URL，也不会写到其他主机。</p>
+            <label for="uploadToken">上传授权码 / token（必填）</label>
+            <input id="uploadToken" name="uploadToken" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="粘贴仅用于上方采集主机的授权码">
+            <p class="field-hint">授权码仅保留在本标签页会话（刷新保留，关闭清除），且只对上方 origin 生效。仅以 <code>Authorization: Bearer</code> 发给匹配的采集主机；不会放进 URL，也不会写到其他主机。上方主机 origin 变化后须重新输入。</p>
           </div>
         </div>
         <div class="settings-actions">
@@ -390,7 +390,7 @@ svg{display:block}
         <h2 id="guideTitle">数据边界</h2>
         <div class="guide-row">
           <span class="guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg></span>
-          <div><b>只认卡根的 FLASH 记录</b><small>只列出普通文件且名称严格匹配 FL + 6 位大写十六进制 + .SFT。其他文件不会展示。</small></div>
+          <div><b>只认卡根的 FLASH 记录</b><small>只列出普通文件、大小在 84–16468 字节内，且名称严格匹配 FL + 6 位大写十六进制 + .SFT。其他文件不会展示，也不会被读取。</small></div>
         </div>
         <div class="guide-row">
           <span class="guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
@@ -398,7 +398,7 @@ svg{display:block}
         </div>
         <div class="guide-row">
           <span class="guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
-          <div><b>不会写卡或删卡</b><small>页面只读取状态、目录与你选中的记录，不会自动导出、重命名或删除 FLASH 数据。</small></div>
+          <div><b>不会写卡或删卡</b><small>页面会读取状态、目录并校验列表中的候选记录；上传时会重新读取所选记录。不会自动导出、重命名或删除 FLASH 数据。</small></div>
         </div>
       </section>
     </aside>
@@ -436,8 +436,13 @@ svg{display:block}
     return typeof name === "string" && FLASH_NAME.test(name);
   }
 
+  function isSafeFlashSize(size) {
+    return typeof size === "number" && Number.isInteger(size) && size >= 84 && size <= MAX_BYTES;
+  }
+
   function isRegularFlash(entry) {
-    return !!entry && typeof entry === "object" && entry.dir === 0 && isFlashFileName(entry.name);
+    return !!entry && typeof entry === "object" && entry.dir === 0 &&
+      isFlashFileName(entry.name) && isSafeFlashSize(entry.size);
   }
 
   function filterFlashEntries(entries) {
@@ -538,6 +543,9 @@ svg{display:block}
     }
     var tag = u(20);
     var flags = u(52);
+    if (flags > 0xFF) return failSft("SFT1 flags 超出允许范围：" + flags + "（应为 0–255）", len);
+    var options = u(72);
+    if (options > 0x0F) return failSft("SFT1 options 超出允许范围：" + options + "（应为 0–15）", len);
     var flagInfo = describeFlags(flags);
     return {
       ok: true,
@@ -546,7 +554,7 @@ svg{display:block}
         tagName: tag < TAG_NAMES.length ? TAG_NAMES[tag] : "未知标签（" + tag + "）",
         mapping: u(24), paceMs: u(28), begin: u(32), beginUi: u(36), end: u(40), endUi: u(44),
         count: count, flags: flags, flagsSummary: flagInfo.text, flagNames: flagInfo.names,
-        dropped: u(56), hzHint: u(60), build: u(64), abi: u(68), options: u(72), reserved: u(76),
+        dropped: u(56), hzHint: u(60), build: u(64), abi: u(68), options: options, reserved: u(76),
         crc32: actual, crcHex: "0x" + actual.toString(16).padStart(8, "0").toUpperCase()
       }
     };
@@ -645,14 +653,26 @@ svg{display:block}
     return "HTTP " + status + (detail ? " · " + detail : "");
   }
 
-  function parseReceipt(text) {
+  function isJsonContentType(value) {
+    if (typeof value !== "string") return false;
+    var mime = value.split(";", 1)[0].trim().toLowerCase();
+    return mime === "application/json" || /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(mime);
+  }
+
+  function parseReceipt(text, contentType) {
+    if (contentType !== undefined && !isJsonContentType(contentType)) {
+      return { ok: false, error: "服务器回执 Content-Type 不是 JSON" };
+    }
+    var input = String(text === undefined || text === null ? "" : text);
+    if (input.length > 4096) return { ok: false, error: "服务器回执超过大小上限" };
     var j;
-    try { j = JSON.parse(String(text === undefined || text === null ? "" : text)); }
+    try { j = JSON.parse(input); }
     catch (_) { return { ok: false, error: "服务器回执不是有效 JSON" }; }
     if (!j || typeof j !== "object" || Array.isArray(j)) return { ok: false, error: "服务器回执格式无效" };
     var id = (typeof j.id === "string" || typeof j.id === "number") ? String(j.id).trim() : "";
     var sha = typeof j.sha256 === "string" ? j.sha256.trim() : "";
     if (!id) return { ok: false, error: "服务器回执缺少 id" };
+    if (id.length > 128) return { ok: false, error: "服务器回执的 id 超过 128 字符" };
     if (!sha) return { ok: false, error: "服务器回执缺少 sha256" };
     if (!/^[0-9a-fA-F]{64}$/.test(sha)) return { ok: false, error: "服务器回执的 sha256 格式无效" };
     return { ok: true, receipt: { id: id, sha256: sha.toLowerCase(), duplicate: j.duplicate === true } };
@@ -660,13 +680,14 @@ svg{display:block}
 
   return {
     MAGIC: MAGIC, MAX_COUNT: MAX_COUNT, HEADER_SIZE: HEADER_SIZE, ROW_SIZE: ROW_SIZE, MAX_BYTES: MAX_BYTES,
-    TAG_NAMES: TAG_NAMES, FLAG_NAMES: FLAG_NAMES,
-    isFlashFileName: isFlashFileName, filterFlashEntries: filterFlashEntries,
+    TAG_NAMES: TAG_NAMES, FLAG_NAMES: FLAG_NAMES, MIN_BYTES: 84,
+    isFlashFileName: isFlashFileName, isSafeFlashSize: isSafeFlashSize, filterFlashEntries: filterFlashEntries,
     driveRoot: driveRoot, makeLsUrl: makeLsUrl, makeFileUrl: makeFileUrl,
     crc32: crc32, validateSft1: validateSft1, describeFlags: describeFlags,
     validateCollectorBase: validateCollectorBase, utf8ToBase64Url: utf8ToBase64Url,
     buildFlashMeta: buildFlashMeta, redactSecret: redactSecret,
-    extractErrorText: extractErrorText, describeHttpError: describeHttpError, parseReceipt: parseReceipt
+    extractErrorText: extractErrorText, describeHttpError: describeHttpError,
+    isJsonContentType: isJsonContentType, parseReceipt: parseReceipt
   };
 });
 </script>
@@ -682,12 +703,18 @@ svg{display:block}
   var STORE_TOKEN = "s1_flash_token_v1";
   var STORE_TESTER = "s1_flash_tester_v1";
   var TOKEN_RE = /^[\x21-\x7E]+$/;
+  var TIMEOUT_STATUS_MS = 8000;
+  var TIMEOUT_LS_MS = 8000;
+  var TIMEOUT_FILE_MS = 8000;
+  var TIMEOUT_UPLOAD_MS = 20000;
+  var MAX_JSON_BYTES = 1024 * 1024;
+  var MAX_COLLECTOR_BYTES = 4096;
 
   function $(id) { return document.getElementById(id); }
   var els = {
     collectorChip: $("collectorChip"), collectorHost: $("collectorHost"), settings: $("settings"),
     settingsForm: $("settingsForm"), collectorBase: $("collectorBase"), uploadToken: $("uploadToken"),
-    clearToken: $("clearToken"), settingsMsg: $("settingsMsg"), cameraAlert: $("cameraAlert"),
+    saveSettings: $("saveSettings"), clearToken: $("clearToken"), settingsMsg: $("settingsMsg"), cameraAlert: $("cameraAlert"),
     cameraAlertMsg: $("cameraAlertMsg"), retryList: $("retryList"), refreshFiles: $("refreshFiles"),
     toggleAll: $("toggleAll"), driveHint: $("driveHint"), selectionSummary: $("selectionSummary"),
     fileList: $("fileList"), emptyState: $("emptyState"), metaForm: $("metaForm"), metaTester: $("metaTester"),
@@ -698,7 +725,7 @@ svg{display:block}
     progressBar: $("progressBar"), toast: $("toast")
   };
   var state = {
-    drive: "", collector: null, token: "", items: [], busy: false, loadSeq: 0,
+    drive: "", collector: null, token: "", tokenOrigin: "", items: [], busy: false, loadSeq: 0,
     consent: false
   };
   var toastTimer = 0;
@@ -712,6 +739,31 @@ svg{display:block}
       else window.localStorage.removeItem(key);
       return true;
     } catch (_) { return false; }
+  }
+  function sessionGet(key) {
+    try { return window.sessionStorage.getItem(key) || ""; } catch (_) { return ""; }
+  }
+  function sessionSet(key, value) {
+    try {
+      if (value) window.sessionStorage.setItem(key, value);
+      else window.sessionStorage.removeItem(key);
+      return true;
+    } catch (_) { return false; }
+  }
+  function forgetToken(clearInput) {
+    state.token = "";
+    state.tokenOrigin = "";
+    if (clearInput) els.uploadToken.value = "";
+    sessionSet(STORE_TOKEN, "");
+  }
+  function readTokenRecord() {
+    var raw = sessionGet(STORE_TOKEN);
+    if (!raw) return null;
+    try {
+      var record = JSON.parse(raw);
+      if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+      return record;
+    } catch (_) { return null; }
   }
   function showToast(text) {
     els.toast.textContent = text;
@@ -787,7 +839,7 @@ svg{display:block}
     }
     if (item.retryBtn) {
       item.retryBtn.hidden = !(item.uploadState === "error" && item.valid && item.selected);
-      item.retryBtn.disabled = state.busy || !state.consent || !state.collector;
+      item.retryBtn.disabled = state.busy || !state.consent || !state.collector || !state.token;
     }
   }
 
@@ -795,7 +847,9 @@ svg{display:block}
     var selectable = state.items.filter(function(item) { return item.valid; });
     var chosen = selectedValidItems();
     var total = 0;
-    for (var i = 0; i < chosen.length; i++) total += chosen[i].bytes ? chosen[i].bytes.byteLength : 0;
+    for (var i = 0; i < chosen.length; i++) {
+      total += (typeof chosen[i].size === "number" && isFinite(chosen[i].size)) ? chosen[i].size : 0;
+    }
     els.selectionSummary.textContent = chosen.length
       ? "已选 " + chosen.length + " 条 · " + formatBytes(total) : "尚未选择记录";
     els.selectedCount.textContent = chosen.length + " 条记录";
@@ -803,13 +857,19 @@ svg{display:block}
     els.toggleAll.textContent = allSelected ? "取消全选" : "全选有效项";
     els.toggleAll.disabled = state.busy || selectable.length === 0;
     els.refreshFiles.disabled = state.busy;
+    els.retryList.disabled = state.busy;
     els.consent.disabled = state.busy;
-    els.uploadBtn.disabled = state.busy || !state.consent || !state.collector || chosen.length === 0;
+    els.saveSettings.disabled = state.busy;
+    els.clearToken.disabled = state.busy;
+    els.collectorBase.disabled = state.busy;
+    els.uploadToken.disabled = state.busy;
+    els.uploadBtn.disabled = state.busy || !state.consent || !state.collector || !state.token || chosen.length === 0;
     els.uploadLabel.textContent = state.busy ? "正在上传…" : (chosen.length ? "上传所选记录（" + chosen.length + "）" : "上传所选记录");
 
     var hint;
     if (state.busy) hint = "请保持本页打开，正在逐条校验并上传。";
     else if (!state.collector) hint = "先在「连接设置」填写采集服务器地址。";
+    else if (!state.token) hint = "上传授权码（必填）尚未填写。请打开「连接设置」输入仅用于当前主机的授权码。";
     else if (!chosen.length) hint = "勾选已通过校验的记录后继续。";
     else if (!state.consent) hint = "请先勾选下方上传同意。";
     else hint = "将依次上传 " + chosen.length + " 条记录到 " + state.collector.host + "。";
@@ -929,22 +989,172 @@ svg{display:block}
     paintControls();
   }
 
-  async function loadSft(item) {
-    var r;
+  function retryableError(message, code) {
+    var err = new Error(message);
+    err.userMessage = message;
+    err.code = code || "";
+    err.retryable = true;
+    return err;
+  }
+
+  function createAbortGuard(ms) {
+    var guard = { controller: new AbortController(), timedOut: false, ms: ms, timer: 0 };
+    guard.timer = setTimeout(function() {
+      guard.timedOut = true;
+      guard.controller.abort();
+    }, ms);
+    guard.stop = function() { clearTimeout(guard.timer); };
+    return guard;
+  }
+
+  function timeoutError(ms, reading) {
+    return retryableError((reading ? "读取响应超时" : "请求超时") +
+      "（超过 " + Math.round(ms / 1000) + " 秒），请重试。", "TIMEOUT");
+  }
+
+  async function fetchTimed(url, options, ms) {
+    var guard = createAbortGuard(ms);
     try {
-      r = await fetch(C.makeFileUrl(state.drive, item.name), {
-        cache: "no-store", credentials: "same-origin"
-      });
-    } catch (_) { return { ok: false, error: "读取失败：相机连接中断" }; }
-    if (!r.ok) return { ok: false, error: "读取失败（HTTP " + r.status + "）" };
+      var response;
+      try {
+        var opts = Object.assign({}, options || {}, { signal: guard.controller.signal });
+        response = await fetch(url, opts);
+      } catch (_) {
+        if (guard.timedOut) throw timeoutError(ms, false);
+        throw retryableError("无法连接服务器，请重试。", "NETWORK");
+      }
+      return { response: response, guard: guard };
+    } catch (err) {
+      guard.stop();
+      throw err;
+    }
+  }
+
+  async function readResponseBytes(response, maxBytes, guard) {
+    if (response.body && typeof response.body.getReader === "function") {
+      var reader = response.body.getReader();
+      var chunks = [];
+      var total = 0;
+      try {
+        while (true) {
+          var part = await reader.read();
+          if (part.done) break;
+          var chunk = part.value;
+          var size = chunk && typeof chunk.byteLength === "number" ? chunk.byteLength : 0;
+          if (total + size > maxBytes) {
+            try {
+              var cancelled = reader.cancel("response body too large");
+              if (cancelled && typeof cancelled.catch === "function") cancelled.catch(function() {});
+            } catch (_) { /* The limit error below is the actionable failure. */ }
+            throw retryableError("读取响应超过 " + maxBytes + " 字节上限，请重试。", "LIMIT");
+          }
+          total += size;
+          if (size) chunks.push(chunk);
+        }
+      } catch (err) {
+        if (err && err.code === "LIMIT") throw err;
+        if (guard.timedOut) throw timeoutError(guard.ms, true);
+        throw retryableError("读取响应中断（可能被截断），请重试。", "READ");
+      } finally {
+        try { reader.releaseLock(); } catch (_) {}
+      }
+      if (guard.timedOut) throw timeoutError(guard.ms, true);
+      var out = new Uint8Array(total);
+      var offset = 0;
+      for (var i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], offset);
+        offset += chunks[i].byteLength;
+      }
+      return out;
+    }
     var buf;
-    try { buf = await r.arrayBuffer(); }
-    catch (_) { return { ok: false, error: "读取中断：相机响应不完整" }; }
-    var checked;
-    try { checked = C.validateSft1(buf); }
-    catch (_) { return { ok: false, error: "解析失败：无法读取 SFT1", byteLength: buf.byteLength }; }
-    if (!checked.ok) return { ok: false, error: checked.error, byteLength: buf.byteLength };
-    return { ok: true, byteLength: buf.byteLength, bytes: new Uint8Array(buf), info: checked.info };
+    try { buf = await response.arrayBuffer(); }
+    catch (_) {
+      if (guard.timedOut) throw timeoutError(guard.ms, true);
+      throw retryableError("读取响应中断（可能被截断），请重试。", "READ");
+    }
+    if (guard.timedOut) throw timeoutError(guard.ms, true);
+    if (buf.byteLength > maxBytes) {
+      throw retryableError("读取响应超过 " + maxBytes + " 字节上限，请重试。", "LIMIT");
+    }
+    return new Uint8Array(buf);
+  }
+
+  function cancelResponseBody(response) {
+    try {
+      if (response.body && typeof response.body.cancel === "function") {
+        var cancelled = response.body.cancel();
+        if (cancelled && typeof cancelled.catch === "function") cancelled.catch(function() {});
+      }
+    } catch (_) {}
+  }
+
+  async function fetchJsonBounded(url, ms, label) {
+    var req = null;
+    try {
+      req = await fetchTimed(url, { cache: "no-store", credentials: "same-origin" }, ms);
+      if (!req.response.ok) throw asUserError(label + "（HTTP " + req.response.status + "）。");
+      var bytes = await readResponseBytes(req.response, MAX_JSON_BYTES, req.guard);
+      try { return JSON.parse(new TextDecoder().decode(bytes)); }
+      catch (_) { throw asUserError(label + "：响应不是有效 JSON。"); }
+    } catch (err) {
+      if (err && err.code) throw asUserError(label + "：" + (err.userMessage || "读取响应失败，请重试。"));
+      if (err && err.userMessage) throw err;
+      throw asUserError(label + "：读取响应失败，请重试。");
+    } finally {
+      if (req) req.guard.stop();
+    }
+  }
+
+  async function loadSft(item) {
+    var req = null;
+    try {
+      req = await fetchTimed(C.makeFileUrl(state.drive, item.name), {
+        cache: "no-store", credentials: "same-origin"
+      }, TIMEOUT_FILE_MS);
+    } catch (err) {
+      return { ok: false, retryable: true, error: "读取失败：" + (err.userMessage || "相机连接中断，请重试。") };
+    }
+    var r = req.response;
+    var guard = req.guard;
+    try {
+      if (!r.ok) return { ok: false, retryable: true, error: "读取失败（HTTP " + r.status + "），请刷新后重试。" };
+      var declared = null;
+      var header = r.headers.get("Content-Length");
+      if (header !== null) {
+        var trimmed = header.trim();
+        if (!/^\d+$/.test(trimmed)) {
+          cancelResponseBody(r);
+          return { ok: false, retryable: true, error: "读取失败：Content-Length 无效，请重试。" };
+        }
+        declared = Number(trimmed);
+        if (!Number.isSafeInteger(declared) || declared < C.MIN_BYTES || declared > C.MAX_BYTES) {
+          cancelResponseBody(r);
+          return {
+            ok: false, retryable: true,
+            error: "读取超限：SFT 的 Content-Length " + trimmed + " 不在 84–16468 字节范围内，请重试。"
+          };
+        }
+      }
+      var buf;
+      try { buf = await readResponseBytes(r, C.MAX_BYTES, guard); }
+      catch (err) {
+        return { ok: false, retryable: true, error: "读取失败：" + (err.userMessage || "相机响应中断，请重试。") };
+      }
+      if (declared !== null && buf.byteLength !== declared) {
+        return {
+          ok: false, retryable: true,
+          error: "读取中断：相机响应被截断或长度不符（收到 " + buf.byteLength + " 字节，Content-Length 为 " + declared + "），请重试。"
+        };
+      }
+      var checked;
+      try { checked = C.validateSft1(buf); }
+      catch (_) { return { ok: false, retryable: false, error: "解析失败：无法读取 SFT1", byteLength: buf.byteLength }; }
+      if (!checked.ok) return { ok: false, retryable: false, error: checked.error, byteLength: buf.byteLength };
+      return { ok: true, byteLength: buf.byteLength, bytes: buf, info: checked.info };
+    } finally {
+      guard.stop();
+    }
   }
 
   async function validateItemForList(item, seq) {
@@ -954,7 +1164,7 @@ svg{display:block}
     if (seq !== state.loadSeq) return false;
     if (typeof res.byteLength === "number") item.size = res.byteLength;
     if (res.ok) {
-      item.valid = true; item.validation = "valid"; item.info = res.info; item.bytes = res.bytes; item.error = "";
+      item.valid = true; item.validation = "valid"; item.info = res.info; item.bytes = null; item.error = "";
     } else {
       item.valid = false; item.validation = "invalid"; item.info = null; item.bytes = null;
       item.error = res.error; item.selected = false;
@@ -989,24 +1199,14 @@ svg{display:block}
     document.body.dataset.validation = "loading";
     paintControls();
     try {
-      var sr;
-      try { sr = await fetch("/api/status", { cache: "no-store", credentials: "same-origin" }); }
-      catch (_) { throw asUserError("无法连接相机服务，请确认仍与相机处于同一网络。"); }
-      if (!sr.ok) throw asUserError("相机状态接口返回 HTTP " + sr.status + "。");
-      var status;
-      try { status = await sr.json(); } catch (_) { throw asUserError("相机状态响应不是有效 JSON。"); }
+      var status = await fetchJsonBounded("/api/status", TIMEOUT_STATUS_MS, "无法读取相机状态，请确认仍与相机处于同一网络并重试");
       if (seq !== state.loadSeq) return;
       var root;
       try { root = C.driveRoot(status && status.drive); }
       catch (_) { throw asUserError("无法确认启动盘符：/api/status 未返回 A 或 B。"); }
       state.drive = root.charAt(0);
-      els.driveHint.textContent = "启动盘 " + state.drive + ":\\ · 只列出卡根目录中匹配 FLxxxxxx.SFT 的普通文件";
-      var lr;
-      try { lr = await fetch(C.makeLsUrl(state.drive), { cache: "no-store", credentials: "same-origin" }); }
-      catch (_) { throw asUserError("读取卡根目录失败：相机连接中断。"); }
-      if (!lr.ok) throw asUserError("读取卡根目录失败（HTTP " + lr.status + "）。");
-      var entries;
-      try { entries = await lr.json(); } catch (_) { throw asUserError("卡根目录响应不是有效 JSON。"); }
+      els.driveHint.textContent = "启动盘 " + state.drive + ":\\ · 只列出卡根目录中名称与 84–16468 字节大小均合规的 FLxxxxxx.SFT 普通文件";
+      var entries = await fetchJsonBounded(C.makeLsUrl(state.drive), TIMEOUT_LS_MS, "读取卡根目录失败，请重试");
       if (!Array.isArray(entries)) throw asUserError("卡根目录响应格式异常。");
       if (seq !== state.loadSeq) return;
       var candidates = C.filterFlashEntries(entries);
@@ -1034,41 +1234,62 @@ svg{display:block}
     setUploadState(item, "validating", "校验中 · 重新读取并核对 SFT1 与 CRC32…");
     var fresh = await loadSft(item);
     if (typeof fresh.byteLength === "number") item.size = fresh.byteLength;
+    item.bytes = null;
     if (!fresh.ok) {
+      if (fresh.retryable && item.valid) {
+        setUploadState(item, "error", "重新读取失败，未上传 · " + fresh.error);
+        return false;
+      }
       item.valid = false; item.validation = "invalid"; item.info = null; item.bytes = null;
       item.error = fresh.error; item.selected = false;
       paintItem(item);
-      setUploadState(item, "error", "校验失败，未上传 · " + fresh.error);
+      setUploadState(item, "error", "读取或校验失败，未上传 · " + fresh.error);
       return false;
     }
-    item.valid = true; item.validation = "valid"; item.info = fresh.info; item.bytes = fresh.bytes; item.error = "";
+    item.valid = true; item.validation = "valid"; item.info = fresh.info; item.bytes = null; item.error = "";
     paintItem(item);
     setUploadState(item, "uploading", "上传中 · 等待采集服务器回执…");
 
     var headers = { "Content-Type": "application/vnd.s1.sft", "X-Flash-Meta": meta.headerValue };
-    if (token) headers.Authorization = "Bearer " + token;
-    var response;
+    headers.Authorization = "Bearer " + token;
+    var req;
     try {
-      response = await fetch(collector.endpoint, {
+      req = await fetchTimed(collector.endpoint, {
         method: "POST", headers: headers, body: fresh.bytes, mode: "cors",
         credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer"
-      });
-    } catch (_) {
-      setUploadState(item, "error", "上传失败 · 无法连接采集服务器（网络或 CORS 错误），请检查设置后重试。");
+      }, TIMEOUT_UPLOAD_MS);
+    } catch (err) {
+      var sendError = err.code === "TIMEOUT"
+        ? "上传请求超时（超过 " + Math.round(TIMEOUT_UPLOAD_MS / 1000) + " 秒）"
+        : "无法连接采集服务器（网络或 CORS 错误）";
+      setUploadState(item, "error", "上传失败 · " + sendError + "，请检查设置后重试。");
       return false;
     }
+    var response = req.response;
+    var guard = req.guard;
     var raw = "";
-    try { raw = await response.text(); }
-    catch (_) {
-      setUploadState(item, "error", "上传失败 · 读取服务器响应中断，请重试。");
-      return false;
+    try {
+      var body;
+      try { body = await readResponseBytes(response, MAX_COLLECTOR_BYTES, guard); }
+      catch (err) {
+        var readError = err.code === "LIMIT"
+          ? "服务器响应超过 " + MAX_COLLECTOR_BYTES + " 字节上限"
+          : (err.code === "TIMEOUT"
+            ? "读取服务器响应超时（超过 " + Math.round(TIMEOUT_UPLOAD_MS / 1000) + " 秒）"
+            : "读取服务器响应中断（可能被截断）");
+        setUploadState(item, "error", "上传失败 · " + readError + "，请重试。");
+        return false;
+      }
+      raw = new TextDecoder().decode(body);
+    } finally {
+      guard.stop();
     }
     if (!response.ok) {
       var httpError = C.describeHttpError(response.status, raw, token);
       setUploadState(item, "error", "上传失败 · " + httpError + "。请重试。");
       return false;
     }
-    var parsed = C.parseReceipt(raw);
+    var parsed = C.parseReceipt(raw, response.headers.get("Content-Type"));
     if (!parsed.ok) {
       setUploadState(item, "error", "服务器回执无效 · " + C.redactSecret(parsed.error, token) + "。请重试。");
       return false;
@@ -1095,14 +1316,30 @@ svg{display:block}
       els.settings.open = true;
       setSettingsMessage("请先填写有效的采集服务器地址。", true);
       showToast("请先配置采集服务器");
+      paintControls();
       return;
     }
+    var collector = state.collector;
     var token = state.token || "";
-    if (token && !TOKEN_RE.test(token)) { showToast("授权码格式无效，请到连接设置重新保存"); return; }
+    if (!token) {
+      els.settings.open = true;
+      setSettingsMessage("上传授权码（必填）尚未填写。授权码仅在本标签页使用，请为当前主机输入授权码。", true);
+      showToast("请先填写上传授权码（必填）");
+      paintControls();
+      return;
+    }
+    if (state.tokenOrigin !== collector.origin) {
+      forgetToken(true);
+      els.settings.open = true;
+      setSettingsMessage("采集服务器 origin 与授权码不匹配，旧授权码已清除，请重新输入。", true);
+      showToast("请重新输入当前主机的授权码");
+      paintControls();
+      return;
+    }
+    if (!TOKEN_RE.test(token)) { showToast("授权码格式无效，请到连接设置重新保存"); return; }
     var meta;
     try { meta = C.buildFlashMeta(readMetaFields()); }
     catch (err) { showToast((err && err.message) || "拍摄条件过长，请精简后再试"); return; }
-    var collector = state.collector;
     state.busy = true;
     document.body.dataset.uploading = "true";
     els.uploadProgress.hidden = false;
@@ -1132,6 +1369,7 @@ svg{display:block}
   }
 
   function saveSettings() {
+    if (state.busy) return;
     var parsed = C.validateCollectorBase(els.collectorBase.value);
     if (!parsed.ok) {
       els.settings.open = true;
@@ -1140,6 +1378,19 @@ svg{display:block}
       return;
     }
     var token = els.uploadToken.value.trim();
+    if ((token || state.token) && state.tokenOrigin !== parsed.origin) {
+      // The origin changed without an input event (for example programmatically).
+      // Do not trust any token still present: bind it to the old origin and discard it.
+      forgetToken(true);
+      state.collector = parsed;
+      els.collectorBase.value = parsed.base;
+      storageSet(STORE_BASE, parsed.base);
+      paintCollector();
+      paintControls();
+      els.settings.open = true;
+      setSettingsMessage("采集服务器 origin 已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
+      return;
+    }
     if (token && !TOKEN_RE.test(token)) {
       els.settings.open = true;
       setSettingsMessage("授权码只能包含可见 ASCII 字符，不能有空格或换行。", true);
@@ -1148,29 +1399,78 @@ svg{display:block}
     }
     state.collector = parsed;
     state.token = token;
+    state.tokenOrigin = token ? parsed.origin : "";
     els.collectorBase.value = parsed.base;
     els.uploadToken.value = token;
     var savedBase = storageSet(STORE_BASE, parsed.base);
-    var savedToken = token ? storageSet(STORE_TOKEN, token) : (storageSet(STORE_TOKEN, ""), true);
+    var savedToken = token
+      ? sessionSet(STORE_TOKEN, JSON.stringify({ origin: parsed.origin, token: token }))
+      : (sessionSet(STORE_TOKEN, ""), true);
     paintCollector();
     paintControls();
     var persisted = savedBase && savedToken;
-    setSettingsMessage(persisted ? "已保存到本机浏览器。" : "已应用；但浏览器禁止写入本地存储，刷新后不会保留。", false);
-    showToast("连接设置已保存");
-    els.settings.open = false;
+    if (!token) {
+      els.settings.open = true;
+      setSettingsMessage("已保存采集服务器地址；上传授权码为必填，请在本标签页输入。", true);
+      showToast("采集地址已保存，请填写必填授权码");
+    } else {
+      setSettingsMessage(persisted
+        ? "已保存：服务器地址留在本机浏览器，授权码仅本标签页有效（刷新保留，关闭清除）。"
+        : "已应用；但浏览器禁止写入存储，刷新后可能无法保留。", false);
+      showToast("连接设置已保存");
+      els.settings.open = false;
+    }
   }
 
   function clearSavedToken() {
-    els.uploadToken.value = "";
-    state.token = "";
-    storageSet(STORE_TOKEN, "");
-    setSettingsMessage("授权码已清除。", false);
+    if (state.busy) return;
+    forgetToken(true);
+    setSettingsMessage("授权码已从当前标签页清除。", false);
+    paintControls();
+  }
+
+  function handleBaseInput() {
+    if (state.busy) return;
+    var parsed = C.validateCollectorBase(els.collectorBase.value);
+    if (!parsed.ok) return;
+    if (!state.token && !els.uploadToken.value.trim()) return;
+    if (state.tokenOrigin === parsed.origin) return;
+    forgetToken(true);
+    els.settings.open = true;
+    setSettingsMessage("采集服务器 origin 已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
+    paintControls();
+  }
+
+  function handleTokenInput() {
+    if (state.busy) return;
+    var parsed = C.validateCollectorBase(els.collectorBase.value);
+    var candidateOrigin = parsed.ok ? parsed.origin : "";
+    var raw = els.uploadToken.value.trim();
+    if (state.tokenOrigin && state.tokenOrigin !== candidateOrigin) {
+      forgetToken(true);
+      els.settings.open = true;
+      setSettingsMessage("采集服务器 origin 已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
+      paintControls();
+      return;
+    }
+    if (!raw) {
+      forgetToken(false);
+      paintControls();
+      return;
+    }
+    if (state.token && raw !== state.token) {
+      state.token = "";
+      sessionSet(STORE_TOKEN, "");
+    }
+    state.tokenOrigin = candidateOrigin;
     paintControls();
   }
 
   function bindEvents() {
     els.settingsForm.addEventListener("submit", function(e) { e.preventDefault(); saveSettings(); });
     els.clearToken.addEventListener("click", clearSavedToken);
+    els.collectorBase.addEventListener("input", handleBaseInput);
+    els.uploadToken.addEventListener("input", handleTokenInput);
     els.collectorChip.addEventListener("click", function() {
       els.settings.open = true;
       els.settings.scrollIntoView({ block: "nearest" });
@@ -1208,6 +1508,8 @@ svg{display:block}
 
   function init() {
     ensureTesterCode();
+    // Older revisions kept the bearer token here. Never migrate that long-lived copy.
+    try { window.localStorage.removeItem(STORE_TOKEN); } catch (_) {}
     var savedBase = storageGet(STORE_BASE);
     var initialBase = savedBase || DEFAULT_COLLECTOR;
     els.collectorBase.value = initialBase;
@@ -1218,8 +1520,18 @@ svg{display:block}
     } else if (savedBase) {
       setSettingsMessage(parsed.error, true);
     }
-    state.token = storageGet(STORE_TOKEN);
-    els.uploadToken.value = state.token;
+    if (sessionGet(STORE_TOKEN)) {
+      var record = readTokenRecord();
+      if (state.collector && record && typeof record.token === "string" &&
+          TOKEN_RE.test(record.token) && record.origin === state.collector.origin) {
+        state.token = record.token;
+        state.tokenOrigin = record.origin;
+        els.uploadToken.value = record.token;
+      } else {
+        sessionSet(STORE_TOKEN, "");
+        setSettingsMessage("已存授权码不属于当前采集 origin 或格式无效，已清除；请重新输入仅用于当前主机的授权码。", true);
+      }
+    }
     bindEvents();
     paintCollector();
     paintControls();
