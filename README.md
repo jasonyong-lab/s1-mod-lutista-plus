@@ -69,7 +69,8 @@
 
 `S1_WEB.ELF` 另内置一个独立、移动优先的离线页面：打开 `http://<相机IP>:8080/flash`（或 `/flash.html`，现有 PWA 顶栏也有 `FLASH` 入口）。它只读取启动卡根目录的 `FLxxxxxx.SFT` 普通文件，在浏览器内校验 SFT1 / CRC32 后，由用户勾选同意并点击上传，再把原始字节经 HTTPS 发往采集服务器。页面不删除卡上记录、不读取照片，也不会自动上传。
 
-- 构建时可设 `S1_FLASH_COLLECTOR_URL=https://collect.example.org` 作为默认服务器；未设置时页面默认留空，由用户在默认收起的「连接设置」中填写。上传码仅可选、仅保存在本机浏览器，并以 Bearer 头发往当前采集主机。
+- 构建时可设 `S1_FLASH_COLLECTOR_URL=https://collect.example.org` 作为默认服务器；未设置时页面默认留空，由用户在默认收起的「连接设置」中填写。上传码必填，只保存在当前标签页 `sessionStorage` 并绑定采集 origin（换服务器会清除），仅以 `Authorization: Bearer` 发给匹配的 HTTPS 主机；页面不会持久化到 localStorage。只有点击同意并上传才发送，不自动上传/删除卡文件。
+- 读取只接受根目录普通 `FLxxxxxx.SFT` 且目录大小 84–16468 B；SFT1 校验包含字段范围（flags ≤0xFF、options ≤0x0F）和 CRC32。所有相机/采集请求有超时，响应体流式限长，失败可重试且解除页面忙碌状态。`/flash` 响应带 `X-Frame-Options: DENY`、`frame-ancestors 'none'`、`Referrer-Policy: no-referrer`。上游相机网页仍是 HTTP：仅在可信局域网使用只写 token，安全边界/部署见仓库 `docs/flash-wifi-upload.md` 与 `collector/README.md`。
 - 上传端点为 `<collectorBase>/api/flash/v1/sessions`，`Content-Type: application/vnd.s1.sft`，可选 `X-Flash-Meta`（base64url 编码的 JSON，`schema:1`；可含 `tester`、`light_model`、`trigger_model`、`light_power`、`iso`、`notes`，留空字段省略）。采集端需允许带 `Content-Type`、`Authorization`、`X-Flash-Meta` 的跨域 POST 预检。
 - 无第三方依赖的回归测试：`python3 -B tools/test_flash_uploader.py`。真机采集服务器与 `/flash` 的实机验收仍需单独完成。
 
