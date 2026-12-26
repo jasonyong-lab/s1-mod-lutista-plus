@@ -466,6 +466,10 @@ SECTIONS {
     sz = out_file.stat().st_size
     if sz >= 0x40000:
         raise RuntimeError(f"S1_WEB.ELF size {sz} exceeds 256 KiB staging window")
+    (BUILD_DIR / "s1_web_pin.h").write_text(
+        f"#define S1_WEB_BYTES {sz}u\n" +
+        _c_u8_array("s1_web_digest", hashlib.sha256(out_file.read_bytes()).digest()),
+        encoding="ascii")
     print(f"[OK] Built {out_file.name:12s}: {sz:6d} B (static ARMv7 Linux EABI ELF, port 8080)")
 
 

@@ -98,6 +98,14 @@ def make_sft(session: int = 0x1A2B3C, tag: int = 3, count: int = 3, flags: int =
 
 
 class BuildAndStaticTests(unittest.TestCase):
+    def test_remote_read_failures_and_integrity(self):
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / ("stage.exe" if os.name == "nt" else "stage")
+            subprocess.run(["gcc", "-DS1_HOST_TEST", "-Wall", "-Wextra", "-Werror",
+                            "-I" + str(ROOT / "firmware/abi"),
+                            str(ROOT / "firmware/tests/test_remote_stage.c"), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def build_with_collector(self, value: str | None):
         old = os.environ.get("S1_FLASH_COLLECTOR_URL")
         try:
@@ -107,9 +115,15 @@ class BuildAndStaticTests(unittest.TestCase):
                 os.environ["S1_FLASH_COLLECTOR_URL"] = value
             with tempfile.TemporaryDirectory(prefix="s1-flash-build-") as td:
                 out = Path(td) / "S1_WEB.ELF"
-                BUILD.build_linux_web_elf(out)
+                # Custom URL builds must never overwrite the production REMOTE pin.
+                with mock.patch.object(BUILD, "BUILD_DIR", Path(td)/"work"):
+                    BUILD.build_linux_web_elf(out)
+                    pin = (BUILD.BUILD_DIR / "s1_web_pin.h").read_text(encoding="ascii")
+                    data = out.read_bytes()
+                    self.assertIn(f"#define S1_WEB_BYTES {len(data)}u", pin)
+                    self.assertIn(BUILD._c_u8_array("s1_web_digest", hashlib.sha256(data).digest()), pin)
                 elf = out.read_bytes()
-                header = (BUILD.BUILD_DIR / "s1_web_ui_gz.h").read_text(encoding="utf-8")
+                header = (Path(td) / "work" / "s1_web_ui_gz.h").read_text(encoding="utf-8")
                 return elf, header
         finally:
             if old is None:

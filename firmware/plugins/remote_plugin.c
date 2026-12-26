@@ -17,6 +17,7 @@
 #include "s1_fw_syms.h"
 #include "s1_linux_bridge_abi.h"
 #include "s1_kstub_blob.h"
+#include "s1_web_pin.h"
 
 #define S1_SLRAM0_PA          0x80400000u
 #define S1_SLRAM1_PA          0x80700000u
@@ -829,6 +830,8 @@ static void remote_deinit_cb(void *ctx, uint32_t reason) {
     }
 }
 
+#include "remote_stage.h"
+
 /* ---------- On-demand pure-RAM launcher for S1_WEB.ELF ---------- */
 static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
     LinuxProbeState st;
@@ -881,45 +884,13 @@ static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
         return -3;
     }
 
-    int64_t fsz = api->vfs_size64 ? api->vfs_size64(h) : -1;
-    uint32_t expected_sz = (fsz > 0 && fsz <= (int64_t)S1_ELF_STAGE_MAX_SIZE) ? (uint32_t)fsz : 0u;
-    uint32_t max_read = expected_sz ? expected_sz : S1_ELF_STAGE_MAX_SIZE;
-
-    volatile uint8_t *stage_buf = (volatile uint8_t *)(uintptr_t)S1_ELF_STAGE_BUF_PA;
-    uint32_t total = 0u;
-    int32_t  read_err = 0;
-    while (total < max_read) {
-        uint32_t chunk = max_read - total;
-        if (chunk > io_cap) chunk = io_cap;
-        if (!is_uc && api->dcache_clean_inv)
-            api->dcache_clean_inv((uint32_t)(uintptr_t)io_buf, chunk);
-#if defined(__arm__)
-        __asm__ volatile("dsb sy" ::: "memory");
-#endif
-        int32_t n = api->vfs_read64(h, io_buf, chunk);
-        if (!is_uc && api->dcache_clean_inv)
-            api->dcache_clean_inv((uint32_t)(uintptr_t)io_buf, chunk);
-#if defined(__arm__)
-        __asm__ volatile("dsb sy" ::: "memory");
-#endif
-        if (n < 0) { read_err = n; break; }
-        if (n == 0) break;
-        for (uint32_t i = 0u; i < (uint32_t)n; ++i) stage_buf[total + i] = io_buf[i];
-        total += (uint32_t)n;
-        if ((uint32_t)n < chunk) break;
+    int staged = stage_web(api, h, io_buf, io_cap, is_uc,
+                           (volatile uint8_t *)(uintptr_t)S1_ELF_STAGE_BUF_PA);
+    if (staged != 0) {
+        g_launch_err = staged;
+        return staged;
     }
-    api->vfs_close64(h);
-
-    if (read_err < 0) {
-        g_launch_err = -5;
-        return -5;
-    }
-    if (total < 64u || (expected_sz > 0u && total != expected_sz) ||
-        stage_buf[0] != 0x7Fu || stage_buf[1] != 'E' ||
-        stage_buf[2] != 'L' || stage_buf[3] != 'F') {
-        g_launch_err = -4;
-        return -4;
-    }
+    const uint32_t total = S1_WEB_BYTES;
 
     volatile S1ElfStageHdr *shdr = (volatile S1ElfStageHdr *)(uintptr_t)S1_ELF_STAGE_HDR_PA;
     uint32_t prev_hits = (shdr->magic == S1_ELF_STAGE_MAGIC) ? shdr->kworker_hits : 0u;
@@ -1042,6 +1013,7 @@ static int export_linux_dmesg(const S1SdkApi *api) {
 static void fmt_web_status(char *buf, uint32_t cap) {
     if (!g_bridge_active) {
         if (g_launch_err == -3) copy_str(buf, cap, "缺少 S1_WEB.ELF|Missing S1_WEB.ELF");
+        else if (g_launch_err == -4) copy_str(buf, cap, "请核对配套 ELF|Check paired ELF");
         else if (g_launch_err == -5) copy_str(buf, cap, "读取 ELF 失败|ELF Read Err");
         else if (g_launch_err < 0) copy_str(buf, cap, "启动校验失败|Launch Err");
         else copy_str(buf, cap, "未启动|Stopped");
@@ -1218,18 +1190,21 @@ static const S1UiPluginDesc G_REMOTE_DESC = {
 
 __attribute__((section(".text.plugin_init")))
 int plugin_init(const S1SdkApi *api) {
-    if (!api || api->abi_major != S1_SDK_ABI_MAJOR) return -1;
+    /* The loader checks the ABI major only. Never read the 2.5 tail on
+     * older cores, even if a stale manifest still lists REMOTE. */
+    if (!api || api->abi_major != S1_SDK_ABI_MAJOR || api->abi_minor < 5u ||
+        api->struct_size < sizeof(S1SdkApi) || !api->log_str ||
+        !api->vfs_open64 || !api->vfs_read64 || !api->vfs_close64 ||
+        !api->vfs_size64 || !api->sha256 || !api->ui_register_plugin ||
+        !api->sched_add_timer || !api->sched_del_timer || !api->deinit_register)
+        return -1;
+    if (api->deinit_register(remote_deinit_cb, 0) < 0) return -3;
     g_api = api;
     if (api->kv_open_self) {
         g_kv = api->kv_open_self();
         load_wifi_cfg_kv();
     }
-    if (api->abi_minor >= 3u && api->deinit_register) {
-        (void)api->deinit_register(remote_deinit_cb, 0);
-    }
-    if (api->abi_minor >= 1u && api->ui_register_plugin) {
-        if (api->ui_register_plugin(&G_REMOTE_DESC) < 0) return -2;
-    }
+    if (api->ui_register_plugin(&G_REMOTE_DESC) < 0) return -2;
     api->log_str("REMOTE_READY");
     return 0;
 }

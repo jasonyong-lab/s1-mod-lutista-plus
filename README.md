@@ -1,5 +1,7 @@
 # Lutista+ (`s1-mod-lutista-plus`)
 
+> 本地复核分支的 REMOTE 需要 Core 2.5。全量构建会把本次生成的 `S1_WEB.ELF` 长度和 SHA-256 编入 `REMOTE.S1P`。更新页面、默认采集域名或编译器后，请重新构建并同时替换两个文件。只换其中之一可能导致启动校验失败。该检查适用于从卡启动的新进程，不能验证休眠后沿用的旧进程，也不能证明文件来源。默认全量清单含开机尝试导出校准数据的 BACKUP。首次 FLASH 采集试验请用独立的精简测试卡。
+
 面向 **Panasonic Lumix DC-S1（MC892 / V2.40）** 的卡端 `.S1P` 插件核心运行时、光学仪器风格（Cine Rail）机身原生 UI 框架、实时 3D-LUT 监看 / 直出 JPEG 烘焙与硬件功能解锁插件生态。
 
 本项目作为 **[qh7574/lumix-s1-devkit](https://github.com/qh7574/lumix-s1-devkit)**（Stage-1 引导底座、机内刷机门禁与 GPU080 QEMU 仿真平台）的上层卡端应用与插件实现仓库，所有功能迭代完全在存储卡端完成，**无需反复重刷机内 NAND**。
