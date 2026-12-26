@@ -408,9 +408,10 @@ def build_linux_web_elf(out_file: Path) -> None:
     """Compress both offline pages + PNG icons -> build/s1_web_ui_gz.h and compile S1_WEB.ELF."""
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    html_raw = (LINUX_DIR / "web/index.html").read_bytes()
+    # Make the pinned companion independent of Git checkout line endings.
+    html_raw = (LINUX_DIR / "web/index.html").read_text(encoding="utf-8").encode("utf-8")
     html_gz = gzip.compress(html_raw, compresslevel=9, mtime=0)
-    flash_raw = (LINUX_DIR / "web/flash.html").read_bytes()
+    flash_raw = (LINUX_DIR / "web/flash.html").read_text(encoding="utf-8").encode("utf-8")
     flash_placeholder = b'"__S1_FLASH_COLLECTOR__"'
     if flash_raw.count(flash_placeholder) != 1:
         raise RuntimeError("flash.html must contain exactly one collector placeholder")

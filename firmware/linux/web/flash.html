@@ -275,7 +275,7 @@ svg{display:block}
           <div class="field">
             <label for="uploadToken">上传授权码 / token（必填）</label>
             <input id="uploadToken" name="uploadToken" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="粘贴仅用于上方采集主机的授权码">
-            <p class="field-hint">授权码仅保留在本标签页会话（刷新保留，关闭清除），且只对上方 origin 生效。仅以 <code>Authorization: Bearer</code> 发给匹配的采集主机；不会放进 URL，也不会写到其他主机。上方主机 origin 变化后须重新输入。</p>
+            <p class="field-hint">授权码仅保留在本标签页会话（刷新保留，关闭清除），且只对上方完整采集地址生效。仅以 <code>Authorization: Bearer</code> 发给匹配的采集主机；不会放进 URL，也不会写到其他主机。主机或路径变化后须重新输入。</p>
           </div>
         </div>
         <div class="settings-actions">
@@ -583,7 +583,7 @@ svg{display:block}
     var path = u.pathname.replace(/\/+$/, "");
     if (path === "/") path = "";
     var base = u.origin + path;
-    return { ok: true, base: base, endpoint: base + "/api/flash/v1/sessions", host: u.host, origin: u.origin };
+    return { ok: true, base: base, endpoint: base + "/api/flash/v1/sessions", host: u.host, origin: u.origin, display: u.host + path };
   }
 
   function utf8ToBase64Url(text) {
@@ -659,7 +659,50 @@ svg{display:block}
     return mime === "application/json" || /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(mime);
   }
 
-  function parseReceipt(text, contentType) {
+  // The camera serves HTTP, where Web Crypto may be unavailable. Only hash
+  // the bounded SFT body, never a response or arbitrary-sized media file.
+  function sftSha256(input) {
+    var src = bytesOf(input);
+    if (src.length > MAX_BYTES) throw new Error("SFT 超出上限");
+    var data = new Uint8Array((src.length + 72) & ~63);
+    data.set(src);
+    data[src.length] = 128;
+    var dv = new DataView(data.buffer);
+    dv.setUint32(data.length - 4, src.length * 8);
+    var h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+      0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+    var k = [
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    function r(x,n) { return (x >>> n) | (x << (32-n)); }
+    var w = new Uint32Array(64);
+    for (var offset=0; offset<data.length; offset+=64) {
+      var v = h.slice();
+      for (var i=0; i<64; i++) {
+        if (i<16) w[i]=dv.getUint32(offset+4*i);
+        else {
+          var x=w[i-15], y=w[i-2];
+          w[i]=w[i-16]+(r(x,7)^r(x,18)^(x>>>3))+w[i-7]+(r(y,17)^r(y,19)^(y>>>10));
+        }
+        var a=v[0], b=v[1], c=v[2], e=v[4], f=v[5], g=v[6];
+        var t=v[7]+(r(e,6)^r(e,11)^r(e,25))+((e&f)^(~e&g))+k[i]+w[i];
+        var u=(r(a,2)^r(a,13)^r(a,22))+((a&b)^(a&c)^(b&c));
+        v.copyWithin(1,0,7);
+        v[4]+=t;
+        v[0]=t+u;
+      }
+      for (var j=0; j<8; j++) h[j]+=v[j];
+    }
+    return Array.from(h,function(n){return n.toString(16).padStart(8,"0");}).join("");
+  }
+
+  function parseReceipt(text, contentType, expectedSize, status) {
     if (contentType !== undefined && !isJsonContentType(contentType)) {
       return { ok: false, error: "服务器回执 Content-Type 不是 JSON" };
     }
@@ -669,6 +712,14 @@ svg{display:block}
     try { j = JSON.parse(input); }
     catch (_) { return { ok: false, error: "服务器回执不是有效 JSON" }; }
     if (!j || typeof j !== "object" || Array.isArray(j)) return { ok: false, error: "服务器回执格式无效" };
+    if (j.ok !== undefined && j.ok !== true) return { ok: false, error: "采集端未确认收件" };
+    if (status !== undefined && (status !== 200 && status !== 201 ||
+        (j.duplicate !== undefined && j.duplicate !== (status === 200)))) {
+      return { ok: false, error: "服务器状态与收件回执不符" };
+    }
+    if (expectedSize !== undefined && j.size !== undefined && j.size !== expectedSize) {
+      return { ok: false, error: "回执中的文件大小与所选文件不符" };
+    }
     var id = (typeof j.id === "string" || typeof j.id === "number") ? String(j.id).trim() : "";
     var sha = typeof j.sha256 === "string" ? j.sha256.trim() : "";
     if (!id) return { ok: false, error: "服务器回执缺少 id" };
@@ -687,7 +738,7 @@ svg{display:block}
     validateCollectorBase: validateCollectorBase, utf8ToBase64Url: utf8ToBase64Url,
     buildFlashMeta: buildFlashMeta, redactSecret: redactSecret,
     extractErrorText: extractErrorText, describeHttpError: describeHttpError,
-    isJsonContentType: isJsonContentType, parseReceipt: parseReceipt
+    isJsonContentType: isJsonContentType, parseReceipt: parseReceipt, sftSha256: sftSha256
   };
 });
 </script>
@@ -725,7 +776,7 @@ svg{display:block}
     progressBar: $("progressBar"), toast: $("toast")
   };
   var state = {
-    drive: "", collector: null, token: "", tokenOrigin: "", items: [], busy: false, loadSeq: 0,
+    drive: "", collector: null, token: "", tokenBase: "", items: [], busy: false, loadSeq: 0,
     consent: false
   };
   var toastTimer = 0;
@@ -752,7 +803,7 @@ svg{display:block}
   }
   function forgetToken(clearInput) {
     state.token = "";
-    state.tokenOrigin = "";
+    state.tokenBase = "";
     if (clearInput) els.uploadToken.value = "";
     sessionSet(STORE_TOKEN, "");
   }
@@ -804,11 +855,11 @@ svg{display:block}
 
   function paintCollector() {
     if (state.collector) {
-      els.collectorHost.textContent = state.collector.host;
+      els.collectorHost.textContent = state.collector.display;
       els.collectorChip.classList.add("is-ready");
-      els.collectorChip.title = "当前采集主机：" + state.collector.host + " · 点击更改";
-      els.collectorChip.setAttribute("aria-label", "当前采集主机 " + state.collector.host + "，点击打开连接设置");
-      els.sendTarget.textContent = state.collector.host;
+      els.collectorChip.title = "当前采集主机：" + state.collector.display + " · 点击更改";
+      els.collectorChip.setAttribute("aria-label", "当前采集主机 " + state.collector.display + "，点击打开连接设置");
+      els.sendTarget.textContent = state.collector.display;
     } else {
       els.collectorHost.textContent = "未配置";
       els.collectorChip.classList.remove("is-ready");
@@ -872,7 +923,7 @@ svg{display:block}
     else if (!state.token) hint = "上传授权码（必填）尚未填写。请打开「连接设置」输入仅用于当前主机的授权码。";
     else if (!chosen.length) hint = "勾选已通过校验的记录后继续。";
     else if (!state.consent) hint = "请先勾选下方上传同意。";
-    else hint = "将依次上传 " + chosen.length + " 条记录到 " + state.collector.host + "。";
+    else hint = "将依次上传 " + chosen.length + " 条记录到 " + state.collector.display + "。";
     els.sendHint.textContent = hint;
     for (var j = 0; j < state.items.length; j++) syncItemControls(state.items[j]);
   }
@@ -1164,6 +1215,7 @@ svg{display:block}
     if (seq !== state.loadSeq) return false;
     if (typeof res.byteLength === "number") item.size = res.byteLength;
     if (res.ok) {
+      item.selectedDigest = C.sftSha256(res.bytes);
       item.valid = true; item.validation = "valid"; item.info = res.info; item.bytes = null; item.error = "";
     } else {
       item.valid = false; item.validation = "invalid"; item.info = null; item.bytes = null;
@@ -1246,6 +1298,14 @@ svg{display:block}
       setUploadState(item, "error", "读取或校验失败，未上传 · " + fresh.error);
       return false;
     }
+    var localDigest = C.sftSha256(fresh.bytes);
+    if (item.selectedDigest !== localDigest) {
+      item.valid = false; item.selected = false; item.validation = "invalid"; item.info = null;
+      item.error = "卡上记录已变更，请刷新后重新选择。";
+      paintItem(item);
+      setUploadState(item, "error", "未上传 · " + item.error, null);
+      return false;
+    }
     item.valid = true; item.validation = "valid"; item.info = fresh.info; item.bytes = null; item.error = "";
     paintItem(item);
     setUploadState(item, "uploading", "上传中 · 等待采集服务器回执…");
@@ -1289,9 +1349,13 @@ svg{display:block}
       setUploadState(item, "error", "上传失败 · " + httpError + "。请重试。");
       return false;
     }
-    var parsed = C.parseReceipt(raw, response.headers.get("Content-Type"));
+    var parsed = C.parseReceipt(raw, response.headers.get("Content-Type"), fresh.bytes.byteLength, response.status);
     if (!parsed.ok) {
       setUploadState(item, "error", "服务器回执无效 · " + C.redactSecret(parsed.error, token) + "。请重试。");
+      return false;
+    }
+    if (parsed.receipt.sha256 !== localDigest) {
+      setUploadState(item, "error", "回执摘要与本地文件不一致，未确认收件。请保留卡上原件并联系采集端。");
       return false;
     }
     var receipt = {
@@ -1328,7 +1392,7 @@ svg{display:block}
       paintControls();
       return;
     }
-    if (state.tokenOrigin !== collector.origin) {
+    if (state.tokenBase !== collector.base) {
       forgetToken(true);
       els.settings.open = true;
       setSettingsMessage("采集服务器 origin 与授权码不匹配，旧授权码已清除，请重新输入。", true);
@@ -1378,7 +1442,7 @@ svg{display:block}
       return;
     }
     var token = els.uploadToken.value.trim();
-    if ((token || state.token) && state.tokenOrigin !== parsed.origin) {
+    if ((token || state.token) && state.tokenBase !== parsed.base) {
       // The origin changed without an input event (for example programmatically).
       // Do not trust any token still present: bind it to the old origin and discard it.
       forgetToken(true);
@@ -1388,7 +1452,7 @@ svg{display:block}
       paintCollector();
       paintControls();
       els.settings.open = true;
-      setSettingsMessage("采集服务器 origin 已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
+      setSettingsMessage("采集服务器 origin 或路径已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
       return;
     }
     if (token && !TOKEN_RE.test(token)) {
@@ -1399,12 +1463,12 @@ svg{display:block}
     }
     state.collector = parsed;
     state.token = token;
-    state.tokenOrigin = token ? parsed.origin : "";
+    state.tokenBase = token ? parsed.base : "";
     els.collectorBase.value = parsed.base;
     els.uploadToken.value = token;
     var savedBase = storageSet(STORE_BASE, parsed.base);
     var savedToken = token
-      ? sessionSet(STORE_TOKEN, JSON.stringify({ origin: parsed.origin, token: token }))
+      ? sessionSet(STORE_TOKEN, JSON.stringify({ origin: parsed.origin, base: parsed.base, token: token }))
       : (sessionSet(STORE_TOKEN, ""), true);
     paintCollector();
     paintControls();
@@ -1434,22 +1498,22 @@ svg{display:block}
     var parsed = C.validateCollectorBase(els.collectorBase.value);
     if (!parsed.ok) return;
     if (!state.token && !els.uploadToken.value.trim()) return;
-    if (state.tokenOrigin === parsed.origin) return;
+    if (state.tokenBase === parsed.base) return;
     forgetToken(true);
     els.settings.open = true;
-    setSettingsMessage("采集服务器 origin 已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
+    setSettingsMessage("采集服务器 origin 或路径已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
     paintControls();
   }
 
   function handleTokenInput() {
     if (state.busy) return;
     var parsed = C.validateCollectorBase(els.collectorBase.value);
-    var candidateOrigin = parsed.ok ? parsed.origin : "";
+    var candidateBase = parsed.ok ? parsed.base : "";
     var raw = els.uploadToken.value.trim();
-    if (state.tokenOrigin && state.tokenOrigin !== candidateOrigin) {
+    if (state.tokenBase && state.tokenBase !== candidateBase) {
       forgetToken(true);
       els.settings.open = true;
-      setSettingsMessage("采集服务器 origin 已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
+      setSettingsMessage("采集服务器 origin 或路径已变更，旧授权码已清除，请重新输入仅用于新主机的授权码。", true);
       paintControls();
       return;
     }
@@ -1462,7 +1526,7 @@ svg{display:block}
       state.token = "";
       sessionSet(STORE_TOKEN, "");
     }
-    state.tokenOrigin = candidateOrigin;
+    state.tokenBase = candidateBase;
     paintControls();
   }
 
@@ -1511,7 +1575,9 @@ svg{display:block}
     // Older revisions kept the bearer token here. Never migrate that long-lived copy.
     try { window.localStorage.removeItem(STORE_TOKEN); } catch (_) {}
     var savedBase = storageGet(STORE_BASE);
-    var initialBase = savedBase || DEFAULT_COLLECTOR;
+    // For a configured build, a cached URL from another camera must not
+    // silently replace the operator's endpoint on page load.
+    var initialBase = DEFAULT_COLLECTOR || savedBase;
     els.collectorBase.value = initialBase;
     var parsed = C.validateCollectorBase(initialBase);
     if (parsed.ok) {
@@ -1520,12 +1586,16 @@ svg{display:block}
     } else if (savedBase) {
       setSettingsMessage(parsed.error, true);
     }
+    if (DEFAULT_COLLECTOR && savedBase && savedBase !== DEFAULT_COLLECTOR) {
+      sessionSet(STORE_TOKEN, "");
+      setSettingsMessage("已使用当前版本的默认采集地址，请核对后重新输入授权码。", true);
+    }
     if (sessionGet(STORE_TOKEN)) {
       var record = readTokenRecord();
       if (state.collector && record && typeof record.token === "string" &&
-          TOKEN_RE.test(record.token) && record.origin === state.collector.origin) {
+          TOKEN_RE.test(record.token) && record.origin === state.collector.origin && record.base === state.collector.base) {
         state.token = record.token;
-        state.tokenOrigin = record.origin;
+        state.tokenBase = record.base;
         els.uploadToken.value = record.token;
       } else {
         sessionSet(STORE_TOKEN, "");

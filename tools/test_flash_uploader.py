@@ -139,9 +139,9 @@ class BuildAndStaticTests(unittest.TestCase):
         self.assertIn(b"/flash", elf)
         self.assertIn(b"/flash.html", elf)
         self.assertIn("k_flash_html_gz", header)
-        self.assertEqual(gzip.decompress(extract_c_array(header, "k_index_html_gz")), INDEX_HTML.read_bytes())
+        self.assertEqual(gzip.decompress(extract_c_array(header, "k_index_html_gz")), INDEX_HTML.read_text(encoding="utf-8").encode("utf-8"))
         built = gzip.decompress(extract_c_array(header, "k_flash_html_gz"))
-        expected = FLASH_HTML.read_bytes().replace(b'"__S1_FLASH_COLLECTOR__"', b'""')
+        expected = FLASH_HTML.read_text(encoding="utf-8").encode("utf-8").replace(b'"__S1_FLASH_COLLECTOR__"', b'""')
         self.assertEqual(built, expected)
         self.assertNotIn(b"__S1_FLASH_COLLECTOR__", built)
         self.assertIn(b'var BUILD_COLLECTOR = "";', built)
@@ -339,6 +339,9 @@ class CameraServer:
                     q = parse_qs(parsed.query, keep_blank_values=True)
                     path = unquote(q.get("path", [""])[0])
                     data = outer.files.get(path)
+                    if outer.faults.get(path.rsplit("\\", 1)[-1]) == "swap_after_three":
+                        if sum(req["target"] == self.path for req in outer.requests) > 3:
+                            data = make_sft(0x1A2B3D, 3, 3, 0x0C)  # same length and valid CRC
                     if data is None:
                         self.send_body(404, "text/plain", b"missing fixture")
                     elif outer.faults.get(path.rsplit("\\", 1)[-1]) == "oversize_cl":
@@ -666,6 +669,7 @@ class BrowserEndToEndTests(unittest.TestCase):
         page = FLASH_HTML.read_text(encoding="utf-8")
         camera_files = {"A:\\" + name: data for name, data in files.items()}
         camera = CameraServer(camera_files, entries, drive="A")
+        camera.faults["FL1A2B3C.SFT"] = "swap_after_three"
         try:
             receipts = {
                 "N1": {"id": "rec-" + sha_main[:12], "sha256": sha_main},
@@ -818,6 +822,7 @@ class BrowserEndToEndTests(unittest.TestCase):
         bad_id = json.dumps({"id": "x" * 129, "sha256": sha})
         plan = [
             {"mode": "hang_body"},
+            {"status": 201, "ctype": "application/json", "body": json.dumps({"id":"mismatch","sha256":"0"*64})},
             {"status": 200, "ctype": "application/json", "body": huge_receipt},
             {"status": 200, "ctype": "text/html", "body": bad_ct},
             {"status": 200, "ctype": "application/json", "body": bad_id},
@@ -844,8 +849,8 @@ class BrowserEndToEndTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, "Chrome failed: " + stderr[-1600:])
             self.assertIn('data-test-status="pass"', dom, dom_error(dom) + "\n" + dom[-3000:])
             self.assertFalse(token in dom or token in stderr, "token leaked into browser output")
-            self.assertEqual(len(collector.posts), 6, "hang + four rejected responses + success")
-            self.assertEqual(collector.responses, [200, 200, 200, 200, 500, 201])
+            self.assertEqual(len(collector.posts), 7, "hang + five rejected responses + success")
+            self.assertEqual(collector.responses, [200, 201, 200, 200, 200, 500, 201])
             for post in collector.posts:
                 self.assertEqual(post["target"], "/api/flash/v1/sessions")
                 self.assertEqual(post["headers"].get("authorization"), "Bearer " + token)
@@ -1059,6 +1064,11 @@ MAIN_DRIVER = r'''
                          r1.dataset.upload === "success" && r1.innerText.includes("幂等"), "duplicate receipt");
     must(r1.innerText.includes(RECEIPTS.N1.id) && r1.innerText.includes(RECEIPTS.N1.sha256), "duplicate receipt changed");
     must(!document.getElementById("consent").checked === false, "consent unexpectedly cleared");
+    r1.querySelector(".pick").click();
+    document.getElementById("uploadBtn").click();
+    await waitFor(() => document.body.dataset.uploading === "false" &&
+                  r1.dataset.upload === "error", "replacement file was not rejected");
+    must(r1.innerText.includes("已变更"), "replacement did not require reselection");
     const finalStats = await stats();
     must(finalStats.posts === 6, "unexpected final POST count: " + finalStats.posts);
     must(!document.documentElement.outerHTML.includes(TOKEN) && !document.body.innerText.includes(TOKEN), "token leaked at end");
@@ -1173,6 +1183,11 @@ ORIGIN_DRIVER = r'''
     await sleep(0);
     must(!uploadButton.disabled, "token A unexpectedly unusable before origin change");
     document.getElementById("collectorChip").click();
+    setValue("collectorBase", ORIGIN_A + "/flash");
+    must(!input.value && !tokenRecord() && uploadButton.disabled, "path change retained authorization");
+    setValue("collectorBase", ORIGIN_A);
+    setValue("uploadToken", TOKEN_A);
+    document.getElementById("saveSettings").click();
     setValue("collectorBase", ORIGIN_A.replace("http://", "https://"));
     must(input.value === "", "protocol change did not clear the token input");
     must(sessionStorage.getItem(KEY) === null, "protocol change did not clear session token");
@@ -1320,6 +1335,7 @@ UPLOAD_FAULT_DRIVER = r'''
     assertNoLeak("timeout");
     must(!document.getElementById("settings").open || document.getElementById("settings").open, "settings state sanity");
 
+    await retryExpect(/摘要与本地文件不一致/, "mismatched SHA");
     await retryExpect(/4096|上限/, "oversize receipt");
     await retryExpect(/Content-Type.*JSON/, "non-JSON receipt type");
     await retryExpect(/128/, "oversize receipt id");
@@ -1476,6 +1492,16 @@ NODE_PURE_TESTS = r'''
 "use strict";
 const assert = require("node:assert/strict");
 const C = require(__CORE_PATH__);
+const nativeHash = require("node:crypto").createHash;
+for (const length of [0,1,55,56,63,64,65,84,116,340,16468]) {
+  const bytes = Buffer.alloc(length+8,0x9e).subarray(4,4+length);
+  assert.equal(C.sftSha256(bytes), nativeHash("sha256").update(bytes).digest("hex"));
+}
+assert.throws(()=>C.sftSha256(Buffer.alloc(16469)));
+assert.equal(C.parseReceipt(JSON.stringify({id:"x",sha256:"a".repeat(64),size:111}),"application/json",116,201).ok,false);
+assert.equal(C.parseReceipt(JSON.stringify({id:"x",sha256:"a".repeat(64)}),"application/json",116,202).ok,false);
+assert.equal(C.parseReceipt(JSON.stringify({id:"x",sha256:"a".repeat(64),duplicate:true}),"application/json",116,201).ok,false);
+assert.equal(C.parseReceipt(JSON.stringify({ok:false,id:"x",sha256:"f".repeat(64)})).ok,false);
 
 function refCrc32(data) {
   let c = 0xffffffff;

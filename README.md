@@ -1,6 +1,6 @@
 # Lutista+ (`s1-mod-lutista-plus`)
 
-> 本地复核分支的 REMOTE 需要 Core 2.5。全量构建会把本次生成的 `S1_WEB.ELF` 长度和 SHA-256 编入 `REMOTE.S1P`。更新页面、默认采集域名或编译器后，请重新构建并同时替换两个文件。只换其中之一可能导致启动校验失败。该检查适用于从卡启动的新进程，不能验证休眠后沿用的旧进程，也不能证明文件来源。默认全量清单含开机尝试导出校准数据的 BACKUP。首次 FLASH 采集试验请用独立的精简测试卡。
+> 复核版 REMOTE 需要 Core 2.5。全量构建会把本次生成的 `S1_WEB.ELF` 长度和 SHA-256 编入 `REMOTE.S1P`。更新页面、默认采集域名或编译器后，请重新构建并同时替换两个文件。只换其中之一可能导致启动校验失败。该检查适用于从卡启动的新进程，不能验证休眠后沿用的旧进程，也不能证明文件来源。默认全量清单含开机尝试导出校准数据的 BACKUP。首次 FLASH 采集试验请用独立的精简测试卡。
 
 面向 **Panasonic Lumix DC-S1（MC892 / V2.40）** 的卡端 `.S1P` 插件核心运行时、光学仪器风格（Cine Rail）机身原生 UI 框架、实时 3D-LUT 监看 / 直出 JPEG 烘焙与硬件功能解锁插件生态。
 
@@ -71,7 +71,8 @@
 
 `S1_WEB.ELF` 另内置一个独立、移动优先的离线页面：打开 `http://<相机IP>:8080/flash`（或 `/flash.html`，现有 PWA 顶栏也有 `FLASH` 入口）。它只读取启动卡根目录的 `FLxxxxxx.SFT` 普通文件，在浏览器内校验 SFT1 / CRC32 后，由用户勾选同意并点击上传，再把原始字节经 HTTPS 发往采集服务器。页面不删除卡上记录、不读取照片，也不会自动上传。
 
-- 构建时可设 `S1_FLASH_COLLECTOR_URL=https://collect.example.org` 作为默认服务器；未设置时页面默认留空，由用户在默认收起的「连接设置」中填写。上传码必填，只保存在当前标签页 `sessionStorage` 并绑定采集 origin（换服务器会清除），仅以 `Authorization: Bearer` 发给匹配的 HTTPS 主机；页面不会持久化到 localStorage。只有点击同意并上传才发送，不自动上传/删除卡文件。
+- 构建时可设 `S1_FLASH_COLLECTOR_URL=https://collect.example.org` 作为默认服务器；未设置时页面默认留空，由用户在默认收起的「连接设置」中填写。上传码必填，只保存在当前标签页 `sessionStorage` 并绑定完整采集地址（包括路径前缀，切换后清除），仅以 `Authorization: Bearer` 发给匹配的 HTTPS 主机；页面不会持久化到 localStorage。只有点击同意并上传才发送，不自动上传/删除卡文件。
+- 页面首次校验与发送前重读的文件摘要必须一致。收到 201 或 200 后，页面将回执 SHA-256 与实际发送的原始字节逐项比对。校验失败时请保留卡上原件。后端仅需现有写入接口，管理员通过 [私有导出工具](https://github.com/jasonyong-lab/lumix-s1-flash/tree/main/collector) 获取分析包。
 - 读取只接受根目录普通 `FLxxxxxx.SFT` 且目录大小 84–16468 B；SFT1 校验包含字段范围（flags ≤0xFF、options ≤0x0F）和 CRC32。所有相机/采集请求有超时，响应体流式限长，失败可重试且解除页面忙碌状态。`/flash` 响应带 `X-Frame-Options: DENY`、`frame-ancestors 'none'`、`Referrer-Policy: no-referrer`。上游相机网页仍是 HTTP：仅在可信局域网使用只写 token，安全边界/部署见仓库 `docs/flash-wifi-upload.md` 与 `collector/README.md`。
 - 上传端点为 `<collectorBase>/api/flash/v1/sessions`，`Content-Type: application/vnd.s1.sft`，可选 `X-Flash-Meta`（base64url 编码的 JSON，`schema:1`；可含 `tester`、`light_model`、`trigger_model`、`light_power`、`iso`、`notes`，留空字段省略）。采集端需允许带 `Content-Type`、`Authorization`、`X-Flash-Meta` 的跨域 POST 预检。
 - 无第三方依赖的回归测试：`python3 -B tools/test_flash_uploader.py`。真机采集服务器与 `/flash` 的实机验收仍需单独完成。
