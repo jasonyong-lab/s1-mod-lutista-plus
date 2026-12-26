@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
+import os
 from pathlib import Path
 import re
 import struct
 import subprocess
 import sys
+from urllib.parse import urlsplit
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,7 +108,7 @@ def run_lut_host_tests() -> None:
     if sample_root.exists():
         import shutil
         shutil.rmtree(sample_root)
-    run(["python3", str(ROOT / "tools/bake_s1l.py"), "--samples-dir", str(sample_root / "LUT")])
+    run([sys.executable, str(ROOT / "tools/bake_s1l.py"), "--samples-dir", str(sample_root / "LUT")])
     cmd = [
         "gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-DS1_HOST_TEST",
         f"-I{ABI_DIR}", f"-I{CORE_DIR}", f"-I{PLUG_DIR}",
@@ -370,22 +373,66 @@ def _c_u8_array(name: str, data: bytes) -> str:
     return f"static const uint8_t {name}[{len(data)}] = {{\n" + ",\n".join(rows) + "\n};\n"
 
 
+def _flash_collector_url() -> str:
+    """Validate the build-time collector default; an unset value means no default."""
+    raw = os.environ.get("S1_FLASH_COLLECTOR_URL", "").strip()
+    if not raw:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise RuntimeError("S1_FLASH_COLLECTOR_URL contains control characters")
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        raise RuntimeError("S1_FLASH_COLLECTOR_URL must be an absolute HTTPS URL")
+    if "@" in parsed.netloc:
+        raise RuntimeError("S1_FLASH_COLLECTOR_URL must not contain credentials")
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise RuntimeError("S1_FLASH_COLLECTOR_URL has an invalid port") from exc
+    if parsed.query or parsed.fragment or "?" in raw or "#" in raw:
+        raise RuntimeError("S1_FLASH_COLLECTOR_URL must not contain a query or fragment")
+    if scheme == "http" and host not in ("127.0.0.1", "localhost"):
+        raise RuntimeError("S1_FLASH_COLLECTOR_URL may use HTTP only for 127.0.0.1 or localhost")
+    return raw
+
+
+def _js_string_for_html(value: str) -> str:
+    """JSON string literal that is also safe inside an inline HTML <script>."""
+    return (json.dumps(value, ensure_ascii=True)
+            .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
+
+
 def build_linux_web_elf(out_file: Path) -> None:
-    """Compress firmware/linux/web/index.html + PNG icons -> build/s1_web_ui_gz.h and compile S1_WEB.ELF."""
+    """Compress both offline pages + PNG icons -> build/s1_web_ui_gz.h and compile S1_WEB.ELF."""
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
     html_raw = (LINUX_DIR / "web/index.html").read_bytes()
     html_gz = gzip.compress(html_raw, compresslevel=9, mtime=0)
+    flash_raw = (LINUX_DIR / "web/flash.html").read_bytes()
+    flash_placeholder = b'"__S1_FLASH_COLLECTOR__"'
+    if flash_raw.count(flash_placeholder) != 1:
+        raise RuntimeError("flash.html must contain exactly one collector placeholder")
+    collector = _flash_collector_url()
+    flash_built = flash_raw.replace(flash_placeholder, _js_string_for_html(collector).encode("ascii"))
+    flash_gz = gzip.compress(flash_built, compresslevel=9, mtime=0)
     png192 = _make_bars_png(192)
     png512 = _make_bars_png(512)
     (BUILD_DIR / "s1_web_ui_gz.h").write_text(
-        "/* Auto-generated gzipped Web UI & PWA PNG icons */\n"
+        "/* Auto-generated gzipped Web UIs & PWA PNG icons */\n"
         "#ifndef S1_WEB_UI_GZ_H\n#define S1_WEB_UI_GZ_H\n#include <stdint.h>\n"
         + _c_u8_array("k_index_html_gz", html_gz)
+        + _c_u8_array("k_flash_html_gz", flash_gz)
         + _c_u8_array("k_icon_192_png", png192)
         + _c_u8_array("k_icon_512_png", png512)
         + "#endif\n",
         encoding="utf-8",
     )
-    print(f"[OK] Packed Web UI     : {len(html_raw):6d} B -> {len(html_gz):5d} B gzip (+PNG {len(png192)+len(png512)} B)")
+    print(
+        f"[OK] Packed Web UIs    : index {len(html_raw):6d} B -> {len(html_gz):5d} B gzip; "
+        f"flash {len(flash_built):6d} B -> {len(flash_gz):5d} B gzip (+PNG {len(png192)+len(png512)} B)"
+    )
 
     ld_path = BUILD_DIR / "s1_web.ld"
     obj_path = BUILD_DIR / "s1_web.o"
@@ -417,7 +464,7 @@ SECTIONS {
     run([GCC, *cflags, "-nostdlib", "-static", "-Wl,--build-id=none", f"-T{ld_path}", str(obj_path), "-o", str(elf_path)])
     out_file.write_bytes(elf_path.read_bytes())
     sz = out_file.stat().st_size
-    if sz > 0x40000:
+    if sz >= 0x40000:
         raise RuntimeError(f"S1_WEB.ELF size {sz} exceeds 256 KiB staging window")
     print(f"[OK] Built {out_file.name:12s}: {sz:6d} B (static ARMv7 Linux EABI ELF, port 8080)")
 
@@ -529,7 +576,7 @@ def main() -> None:
     )
 
     # Generate sample LUTs under out/sd_card/LUT/ for immediate QEMU & first-boot testing
-    run(["python3", str(ROOT / "tools/bake_s1l.py"), "--samples-dir", str(SD_OUT / "LUT")])
+    run([sys.executable, str(ROOT / "tools/bake_s1l.py"), "--samples-dir", str(SD_OUT / "LUT")])
 
     sums = []
     for fn in ["S1_DK.BIN", "S1_PLUG.LST", "LUT.S1P", "UNLOCK.S1P", "TOOLS.S1P", "REMOTE.S1P", "BACKUP.S1P", "S1_WEB.ELF"]:

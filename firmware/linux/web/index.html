@@ -110,6 +110,9 @@ svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.9;stroke
 .btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
 .btn.icon{width:36px;height:36px;padding:0;border-radius:10px}
 .btn.sm{padding:6px 10px;font-size:12px;border-radius:8px}
+.btn.flash-link{background:var(--amber-soft);border-color:transparent;color:var(--amber);padding:8px 10px;text-decoration:none}
+.btn.flash-link span{display:none;font-size:12px;letter-spacing:.2px}
+@media(min-width:560px){.btn.flash-link span{display:inline}}
 
 /* Cards & Grids */
 .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;
@@ -344,6 +347,9 @@ pre.log{display:block;width:100%;max-width:100%;background:#090B0F;color:#7EE787
       </div>
       <div class="top-title" id="topTitle">控制面板</div>
       <div class="top-acts">
+        <a class="btn flash-link" href="/flash" title="FLASH 机内记录无线上传" aria-label="打开 FLASH 无线上传">
+          <svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"/></svg><span>FLASH</span>
+        </a>
         <button class="btn icon" onclick="cycleTheme()" title="切换深浅主题" id="mtheme">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         </button>

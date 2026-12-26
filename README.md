@@ -65,6 +65,14 @@
   - `REMOTE.S1P`（Slot 3, Zero-FPU）+ `S1_WEB.ELF`（ARMv7 静态 Linux 服务）：**纯内存零改 rootfs 的机内 Wi-Fi 伴侣与高速文件传输服务**（页签 `REMOTE`，支持合并浮窗与双行连接/关闭 Toast 通知；**使用前需在相机原厂菜单开启蓝牙功能以保持 MT6630 驱动常驻，无需配对手机**）。开机 100% 只读，按需开启 **相机 2.4G AP（实测 3.4 MB/s）** 或 **连接外部 5G 热点（实测 7.7 MB/s，打满 MT6630 物理上限）**，内置自适应深浅色离线 PWA 网页（Gzip 压缩嵌入），支持全插件远程控制与网页端重命名弹窗、LUT 一键上传自动 8.3 + `LIST.TXT` + 远程扫描/建缓存、相册缩略图自动去黑边、灯箱左右滑动切图与视频在线播放、**多选流式零压缩 `.zip` 打包 / 逐个下载**，以及 **EXIF/XMP 星级实时识别与原地 1 字节无损单张/批量打星**。
   - `BACKUP.S1P`（Slot 4, Zero-FPU）：原厂只读加密/校准数据安全备份插件。
 
+### FLASH 无线上传页（`/flash`）
+
+`S1_WEB.ELF` 另内置一个独立、移动优先的离线页面：打开 `http://<相机IP>:8080/flash`（或 `/flash.html`，现有 PWA 顶栏也有 `FLASH` 入口）。它只读取启动卡根目录的 `FLxxxxxx.SFT` 普通文件，在浏览器内校验 SFT1 / CRC32 后，由用户勾选同意并点击上传，再把原始字节经 HTTPS 发往采集服务器。页面不删除卡上记录、不读取照片，也不会自动上传。
+
+- 构建时可设 `S1_FLASH_COLLECTOR_URL=https://collect.example.org` 作为默认服务器；未设置时页面默认留空，由用户在默认收起的「连接设置」中填写。上传码仅可选、仅保存在本机浏览器，并以 Bearer 头发往当前采集主机。
+- 上传端点为 `<collectorBase>/api/flash/v1/sessions`，`Content-Type: application/vnd.s1.sft`，可选 `X-Flash-Meta`（base64url 编码的 JSON，`schema:1`；可含 `tester`、`light_model`、`trigger_model`、`light_power`、`iso`、`notes`，留空字段省略）。采集端需允许带 `Content-Type`、`Authorization`、`X-Flash-Meta` 的跨域 POST 预检。
+- 无第三方依赖的回归测试：`python3 -B tools/test_flash_uploader.py`。真机采集服务器与 `/flash` 的实机验收仍需单独完成。
+
 ---
 
 ## 文档导航与使用说明

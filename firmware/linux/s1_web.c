@@ -10,6 +10,7 @@
  *     file management, Wi-Fi settings, and live dmesg.
  *   - Built-in offline mobile-first 4-tab Web UI (Controls / LUTs / Files / System) with
  *     automatic 8.3 filename sanitization + LUT LIST.TXT auto-management.
+ *   - Standalone offline FLASH wireless-upload page at /flash (gzip-embedded below).
  */
 #include <stdint.h>
 #include "s1_linux_bridge_abi.h"
@@ -917,6 +918,14 @@ static void handle_client(int cfd) {
         send_http_resp_ex(cfd, "200 OK", "text/html; charset=utf-8",
                           "Content-Encoding: gzip\r\nCache-Control: no-cache\r\n",
                           k_index_html_gz, (uint32_t)sizeof(k_index_html_gz));
+        return;
+    }
+
+    /* GET /flash (or /flash.html) -> gzipped offline FLASH wireless-upload page */
+    if (seq(method, "GET") && (seq(target, "/flash") || seq(target, "/flash.html"))) {
+        send_http_resp_ex(cfd, "200 OK", "text/html; charset=utf-8",
+                          "Content-Encoding: gzip\r\nCache-Control: no-cache\r\n",
+                          k_flash_html_gz, (uint32_t)sizeof(k_flash_html_gz));
         return;
     }
 

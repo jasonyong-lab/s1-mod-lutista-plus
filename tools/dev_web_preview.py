@@ -2,7 +2,7 @@
 """Local development & visual preview mock server for Lutista+ REMOTE Web UI.
 
 Run: python3 tools/dev_web_preview.py
-Open: http://127.0.0.1:18080/
+Open: http://127.0.0.1:18080/  (the standalone FLASH uploader is at /flash)
 """
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote_plus
@@ -15,6 +15,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 HTML_PATH = ROOT / "firmware/linux/web/index.html"
+FLASH_HTML_PATH = ROOT / "firmware/linux/web/flash.html"
 
 ICON_SVG = b'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 <rect x="8" y="8" width="12" height="48" rx="3" fill="#FF4D4F"/>
@@ -121,6 +122,21 @@ MOCK_TREE = [
     ]},
 ]
 
+def make_mock_sft(session: int, tag: int, count: int, flags: int = 0) -> bytes:
+    """Small structurally valid SFT1 fixture for the /flash preview only."""
+    header = struct.pack(
+        "<20I", 0x31544653, 1, 80, 32, session, tag, 0, 0,
+        0, 0, 1000, 1000, count, flags, 0, 1000, 0x00010001, 0x00020004, 0, 0,
+    )
+    raw = header + struct.pack("<8I", *([0] * 8)) * count
+    return raw + struct.pack("<I", zlib.crc32(raw) & 0xFFFFFFFF)
+
+
+MOCK_FLASH_FILES = {
+    "A:\\FL1A2B3C.SFT": make_mock_sft(0x1A2B3C, 3, 3, 0x0C),
+    "A:\\FL2B3C4D.SFT": make_mock_sft(0x2B3C4D, 2, 2, 0),
+}
+
 MOCK_DIRS = {
     "A:\\DCIM": [
         {"name": "102_PANA", "size": 0, "dir": 1},
@@ -141,6 +157,8 @@ MOCK_DIRS = {
     "A:\\": [
         {"name": "DCIM", "size": 0, "dir": 1},
         {"name": "LUT", "size": 0, "dir": 1},
+        {"name": "FL1A2B3C.SFT", "size": len(MOCK_FLASH_FILES["A:\\FL1A2B3C.SFT"]), "dir": 0},
+        {"name": "FL2B3C4D.SFT", "size": len(MOCK_FLASH_FILES["A:\\FL2B3C4D.SFT"]), "dir": 0},
         {"name": "S1_DK.BIN", "size": 49324, "dir": 0},
         {"name": "REMOTE.S1P", "size": 9728, "dir": 0},
         {"name": "S1_WEB.ELF", "size": 30464, "dir": 0},
@@ -186,6 +204,8 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(u.query)
         if u.path == "/":
             self.send_bytes(200, "text/html; charset=utf-8", HTML_PATH.read_bytes())
+        elif u.path in ("/flash", "/flash.html"):
+            self.send_bytes(200, "text/html; charset=utf-8", FLASH_HTML_PATH.read_bytes())
         elif u.path in ("/icon.svg", "/favicon.ico"):
             self.send_bytes(200, "image/svg+xml", ICON_SVG)
         elif u.path == "/icon-192.png":
@@ -226,7 +246,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         elif u.path == "/api/file":
             p = qs.get("path", [""])[0]
-            if p.upper().endswith("LIST.TXT"):
+            if p in MOCK_FLASH_FILES:
+                self.send_bytes(200, "application/vnd.s1.sft", MOCK_FLASH_FILES[p])
+            elif p.upper().endswith("LIST.TXT"):
                 self.send_bytes(200, "text/plain", b"KODAK238.CUB|Kodak 2383 Warm\r\nETERNA01.CUB|Fuji Eterna 250D\r\nCHRM001.CUB|Classic Chrome\r\n")
             else:
                 self.send_bytes(200, "image/svg+xml", make_mock_thumb_svg(p))

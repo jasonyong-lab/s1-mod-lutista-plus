@@ -1,0 +1,1233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#090B10" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F4F7" media="(prefers-color-scheme: light)">
+<meta name="referrer" content="no-referrer">
+<title>FLASH 无线上传 · Lutista+</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#090b10;--panel:#131821;--panel-2:#19202b;--panel-3:#222c3b;--glass:rgba(9,11,16,.82);
+  --line:rgba(255,255,255,.085);--line-strong:rgba(255,255,255,.16);
+  --text:#f4f6fa;--muted:#9aa6b8;--dim:#738095;
+  --amber:#f5a623;--amber-ink:#1a1204;--amber-soft:rgba(245,166,35,.13);
+  --cyan:#30d8e6;--cyan-soft:rgba(48,216,230,.12);
+  --green:#39d48a;--green-soft:rgba(57,212,138,.12);
+  --red:#ff7474;--red-soft:rgba(255,116,116,.12);
+  --radius:20px;--shadow:0 18px 48px rgba(0,0,0,.28);
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SFMono-Regular","Cascadia Code",Consolas,monospace;
+}
+@media(prefers-color-scheme:light){
+  :root{
+    --bg:#f2f4f7;--panel:#ffffff;--panel-2:#f6f8fb;--panel-3:#e9edf3;--glass:rgba(255,255,255,.86);
+    --line:rgba(15,23,42,.09);--line-strong:rgba(15,23,42,.16);
+    --text:#111827;--muted:#5b6679;--dim:#7a879a;
+    --amber:#cf7e00;--amber-ink:#ffffff;--amber-soft:rgba(207,126,0,.11);
+    --cyan:#078b9a;--cyan-soft:rgba(7,139,154,.10);
+    --green:#0d9b61;--green-soft:rgba(13,155,97,.10);
+    --red:#cf3d3d;--red-soft:rgba(207,61,61,.09);
+    --shadow:0 12px 34px rgba(15,23,42,.07);
+  }
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html{min-height:100%;background:var(--bg);scroll-behavior:smooth}
+body{
+  margin:0;min-height:100%;color:var(--text);font-family:var(--sans);font-size:14px;line-height:1.55;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  background:
+    radial-gradient(720px 380px at 92% -8%,rgba(48,216,230,.11),transparent 68%),
+    radial-gradient(660px 340px at -10% 8%,rgba(245,166,35,.10),transparent 68%),
+    var(--bg);
+}
+button,input,textarea{font:inherit;color:inherit}
+button,a,input{-webkit-touch-callout:none}
+a{color:inherit}
+svg{display:block}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.top{position:sticky;top:0;z-index:30;background:var(--glass);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-bottom:1px solid var(--line)}
+.top-inner{max-width:1120px;margin:0 auto;min-height:60px;padding:env(safe-area-inset-top) 16px 0;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;min-width:0}
+.bars{width:25px;height:25px;flex:0 0 25px}
+.brand-word{display:flex;flex-direction:column;line-height:1.1;min-width:0}
+.brand-word b{font-size:15px;letter-spacing:.035em;white-space:nowrap}
+.brand-word b i{font-style:normal;color:var(--amber)}
+.brand-word small{font:700 8.5px var(--mono);letter-spacing:.16em;color:var(--dim);margin-top:4px;text-transform:uppercase;white-space:nowrap}
+.back{display:inline-flex;align-items:center;gap:5px;text-decoration:none;color:var(--muted);font-size:12px;font-weight:650;border:1px solid var(--line);background:var(--panel-2);padding:7px 10px;border-radius:10px;white-space:nowrap;transition:border-color .15s,color .15s}
+.back:hover{color:var(--text);border-color:var(--line-strong)}
+.back svg{width:14px;height:14px}
+.shell{max-width:1120px;margin:0 auto;padding:22px 16px calc(42px + env(safe-area-inset-bottom))}
+.hero{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-items:end;margin:6px 0 20px}
+@media(min-width:780px){.hero{grid-template-columns:minmax(0,1fr) minmax(290px,350px);gap:28px}.shell{padding:32px 24px 48px}}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font:750 10.5px var(--mono);letter-spacing:.14em;color:var(--cyan);text-transform:uppercase}
+.eyebrow::before{content:"";width:18px;height:1px;background:var(--cyan);opacity:.8}
+.hero h1{font-size:clamp(33px,6.5vw,54px);line-height:1.08;letter-spacing:-.045em;margin:11px 0 13px;font-weight:800;max-width:720px}
+.hero h1 span{color:var(--amber)}
+.hero p{margin:0;color:var(--muted);font-size:14px;line-height:1.8;max-width:620px}
+.collector-chip{appearance:none;width:100%;display:flex;align-items:center;gap:11px;text-align:left;border:1px solid var(--line);background:linear-gradient(135deg,var(--panel),var(--panel-2));border-radius:17px;padding:12px 12px 12px 13px;cursor:pointer;box-shadow:var(--shadow);transition:border-color .15s,transform .15s}
+.collector-chip:hover{border-color:var(--line-strong)}
+.collector-chip:active{transform:translateY(1px)}
+.chip-ico{width:39px;height:39px;display:grid;place-items:center;border-radius:12px;background:var(--amber-soft);color:var(--amber);flex:0 0 39px;position:relative}
+.chip-ico svg{width:19px;height:19px}
+.collector-chip.is-ready .chip-ico::after{content:"";position:absolute;right:2px;bottom:2px;width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 2px var(--panel)}
+.chip-copy{display:flex;flex-direction:column;min-width:0;flex:1}
+.chip-copy small{color:var(--dim);font-size:10.5px;letter-spacing:.04em}
+.chip-copy b{font:700 13px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;max-width:100%}
+.chip-edit{font-size:11.5px;color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:5px 8px;white-space:nowrap;flex-shrink:0}
+.network-note{display:flex;align-items:flex-start;gap:10px;border:1px solid rgba(245,166,35,.2);background:var(--amber-soft);border-radius:14px;padding:11px 13px;margin:0 0 14px;color:var(--muted);font-size:12.5px;line-height:1.7}
+.network-note svg{width:17px;height:17px;color:var(--amber);margin-top:2px;flex:0 0 17px}
+.network-note b{color:var(--text);font-weight:700}
+.settings{background:var(--panel);border:1px solid var(--line);border-radius:16px;margin:0 0 16px;overflow:hidden}
+.settings>summary{list-style:none;display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;font-weight:700;font-size:13px;user-select:none}
+.settings>summary::-webkit-details-marker{display:none}
+.settings>summary svg{width:17px;height:17px;color:var(--cyan)}
+.settings>summary .sum-extra{margin-left:auto;color:var(--dim);font-size:11px;font-weight:500}
+.settings>summary::after{content:"";width:6px;height:6px;border-right:1.5px solid var(--dim);border-bottom:1.5px solid var(--dim);transform:rotate(45deg);transition:transform .16s;margin-left:4px}
+.settings[open]>summary::after{transform:rotate(-135deg)}
+.settings>summary .sum-extra{margin-left:auto}
+.settings-body{padding:2px 15px 15px;border-top:1px solid var(--line)}
+.settings-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding-top:13px}
+@media(min-width:720px){.settings-fields{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field>label{font-size:12px;color:var(--muted);font-weight:650;display:flex;align-items:center;gap:6px}
+.field input,.field textarea{width:100%;min-width:0;background:var(--panel-2);border:1px solid var(--line-strong);border-radius:11px;padding:10px 12px;font-size:16px;line-height:1.45;outline:none;transition:border-color .15s,box-shadow .15s}
+.field input::placeholder,.field textarea::placeholder{color:var(--dim);opacity:.72}
+.field input:focus,.field textarea:focus{border-color:var(--cyan);box-shadow:0 0 0 3px var(--cyan-soft)}
+.field textarea{resize:vertical;min-height:86px}
+.field-hint{font-size:11px;line-height:1.6;color:var(--dim);margin:0}
+.settings-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:13px}
+.settings-msg{font-size:12px;line-height:1.5;color:var(--green);min-height:18px;margin-left:auto;text-align:right}
+.settings-msg.is-error{color:var(--red)}
+.btn{appearance:none;border:1px solid var(--line-strong);background:var(--panel-2);color:var(--text);border-radius:11px;min-height:40px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap;transition:transform .15s,border-color .15s,background .15s,opacity .15s;text-decoration:none}
+.btn svg{width:15px;height:15px}
+.btn:hover:not(:disabled){border-color:var(--dim)}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn.amber{background:var(--amber);border-color:var(--amber);color:var(--amber-ink);box-shadow:0 7px 20px rgba(245,166,35,.14)}
+.btn.ghost{background:transparent}
+.btn.danger-quiet{color:var(--red);background:var(--red-soft);border-color:transparent}
+.btn.small{min-height:34px;padding:0 11px;font-size:12px;border-radius:9px}
+.btn.small svg{width:13px;height:13px}
+.alert{display:flex;align-items:flex-start;gap:10px;border:1px solid rgba(255,116,116,.25);background:var(--red-soft);border-radius:14px;padding:12px 13px;margin-bottom:16px}
+.alert-ico{width:25px;height:25px;border-radius:8px;display:grid;place-items:center;background:var(--red-soft);color:var(--red);font-weight:800;flex:0 0 25px}
+.alert-copy{flex:1;min-width:0}.alert-copy b{display:block;font-size:13px;color:var(--red)}.alert-copy p{margin:2px 0 0;color:var(--muted);font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+@media(min-width:940px){.workspace{grid-template-columns:minmax(0,1.46fr) minmax(310px,.78fr);gap:20px}.secondary{position:sticky;top:78px}}
+.primary,.secondary{display:flex;flex-direction:column;gap:16px;min-width:0}
+.panel{background:linear-gradient(180deg,rgba(255,255,255,.026),transparent 130px),var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:17px;min-width:0}
+.panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:13px;min-width:0}
+.title-wrap{min-width:0}
+.kicker{display:flex;align-items:center;gap:7px;color:var(--amber);font:750 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;margin-bottom:6px}
+.kicker .step{display:inline-grid;place-items:center;height:20px;min-width:28px;border-radius:99px;background:var(--amber-soft);padding:0 7px;letter-spacing:.06em}
+.panel h2{font-size:19px;line-height:1.25;letter-spacing:-.02em;margin:0;font-weight:780}
+.panel-sub{font-size:12px;line-height:1.65;color:var(--muted);margin:6px 0 0;overflow-wrap:anywhere}
+.panel-tools{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex-shrink:0}
+.file-list{display:flex;flex-direction:column;gap:9px}
+.file-card{position:relative;border:1px solid var(--line);border-radius:14px;background:var(--panel-2);padding:12px 11px;transition:border-color .15s,background .15s;min-width:0}
+.file-card.is-selected{border-color:rgba(245,166,35,.52);background:linear-gradient(135deg,var(--amber-soft),var(--panel-2) 62%)}
+.file-row{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.pick-hit{width:38px;height:38px;flex:0 0 38px;display:grid;place-items:center;margin:-8px -5px -7px -9px;cursor:pointer}
+.pick{appearance:none;-webkit-appearance:none;width:22px;height:22px;border:1.5px solid var(--dim);border-radius:7px;background:var(--panel);display:grid;place-content:center;margin:0;cursor:pointer;transition:background .15s,border-color .15s,opacity .15s}
+.pick::before{content:"";width:11px;height:6px;border-left:2px solid var(--amber-ink);border-bottom:2px solid var(--amber-ink);transform:translateY(-1px) rotate(-45deg) scale(0);transition:transform .12s}
+.pick:checked{background:var(--amber);border-color:var(--amber)}
+.pick:checked::before{transform:translateY(-1px) rotate(-45deg) scale(1)}
+.pick:disabled{opacity:.3;cursor:not-allowed}
+.file-copy{flex:1;min-width:0}
+.file-head{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;min-width:0}
+.file-ico{width:27px;height:27px;border-radius:8px;display:grid;place-items:center;color:var(--amber);background:var(--amber-soft);flex:0 0 27px}
+.file-ico svg{width:15px;height:15px}
+.file-name{font:700 13px var(--mono);letter-spacing:.01em;overflow-wrap:anywhere;min-width:0}
+.file-size{margin-left:auto;color:var(--dim);font:500 10.5px var(--mono);white-space:nowrap}
+.file-facts{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.fact{display:inline-flex;align-items:center;max-width:100%;border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:3px 7px;font-size:11px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.tag-fact{color:var(--cyan);border-color:rgba(48,216,230,.23);background:var(--cyan-soft)}
+.flag-fact.is-warn{color:var(--amber);border-color:rgba(245,166,35,.24);background:var(--amber-soft)}
+.file-validation{display:flex;align-items:flex-start;gap:6px;margin-top:8px;color:var(--muted);font-size:11.5px;line-height:1.55;overflow-wrap:anywhere}
+.state-dot{width:16px;height:16px;flex:0 0 16px;display:inline-grid;place-items:center;border-radius:50%;font:800 10px var(--mono);margin-top:.5px}
+.file-card[data-validation="pending"] .state-dot{border:2px solid var(--line-strong);border-top-color:var(--cyan);animation:spin .8s linear infinite}
+.file-card[data-validation="valid"] .state-dot{background:var(--green-soft);color:var(--green)}
+.file-card[data-validation="valid"] .state-dot::before{content:"✓"}
+.file-card[data-validation="invalid"] .state-dot{background:var(--red-soft);color:var(--red)}
+.file-card[data-validation="invalid"] .state-dot::before{content:"!"}
+.file-card[data-validation="invalid"] .file-validation{color:var(--red)}
+.upload-status{margin-top:9px;border:1px solid transparent;border-radius:9px;padding:8px 10px;font-size:11.5px;line-height:1.62;overflow-wrap:anywhere}
+.upload-status.is-validating,.upload-status.is-uploading{background:var(--cyan-soft);border-color:rgba(48,216,230,.2);color:var(--cyan)}
+.upload-status.is-success{background:var(--green-soft);border-color:rgba(57,212,138,.24);color:var(--text)}
+.upload-status.is-error{background:var(--red-soft);border-color:rgba(255,116,116,.24);color:var(--red)}
+.retry-btn{flex-shrink:0;align-self:center;appearance:none;border:1px solid var(--line-strong);background:var(--panel);color:var(--amber);border-radius:9px;min-height:32px;padding:0 10px;font-size:11.5px;font-weight:700;cursor:pointer}
+.retry-btn:hover:not(:disabled){border-color:var(--amber)}
+.retry-btn:disabled{opacity:.4;cursor:not-allowed}
+@keyframes spin{to{transform:rotate(360deg)}}
+.list-loading{display:flex;align-items:center;gap:12px;padding:22px 6px;color:var(--muted)}
+.list-loading b{display:block;color:var(--text);font-size:13px}.list-loading small{display:block;font-size:11.5px;margin-top:2px}
+.spinner{width:23px;height:23px;flex:0 0 23px;border-radius:50%;border:2px solid var(--line-strong);border-top-color:var(--amber);animation:spin .8s linear infinite}
+.empty-state{text-align:center;padding:22px 8px 15px}
+.empty-ico{width:62px;height:62px;margin:0 auto 13px;display:grid;place-items:center;border-radius:18px;background:var(--amber-soft);color:var(--amber);border:1px solid rgba(245,166,35,.19)}
+.empty-ico svg{width:29px;height:29px}
+.empty-state h3{font-size:17px;margin:0 0 8px;letter-spacing:-.01em}
+.empty-main{display:inline-block;margin:2px 0 10px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel-2);color:var(--text);font-weight:750;font-size:13px}
+.empty-state p{max-width:390px;margin:0 auto;color:var(--muted);font-size:12px;line-height:1.75}
+.meta-intro{font-size:12px;line-height:1.7;color:var(--muted);margin:0 0 13px}
+.meta-intro strong{color:var(--amber);font-weight:700}
+.meta-form{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+@media(min-width:560px){.meta-form{grid-template-columns:repeat(2,minmax(0,1fr))}.span-2{grid-column:1/-1}}
+.tester-row{display:flex;align-items:stretch;gap:6px;min-width:0}
+.tester-row input{flex:1;min-width:0}
+.tester-row .btn{flex:0 0 auto;padding:0 10px}
+.privacy-strip{display:flex;align-items:flex-start;gap:7px;color:var(--dim);font-size:11px;line-height:1.65;margin-top:11px}
+.privacy-strip svg{width:14px;height:14px;flex:0 0 14px;margin-top:2px;color:var(--green)}
+.send-panel{overflow:hidden}
+.send-overview{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:4px 0 13px;padding:11px 0 13px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.send-count small{display:block;color:var(--dim);font-size:10.5px;letter-spacing:.03em}
+.send-count b{display:block;font-size:21px;line-height:1.25;margin-top:3px;letter-spacing:-.025em}
+.send-target{text-align:right;min-width:0;color:var(--muted);font-size:10.5px;line-height:1.6}
+.send-target b{display:block;color:var(--text);font:600 11px var(--mono);overflow-wrap:anywhere}
+.consent{display:flex;align-items:flex-start;gap:9px;padding:11px 11px 11px 12px;border:1px solid var(--line);border-radius:13px;background:var(--panel-2);cursor:pointer;font-size:12px;line-height:1.7;color:var(--muted)}
+.consent input{appearance:none;-webkit-appearance:none;width:19px;height:19px;flex:0 0 19px;margin:2px 0 0;border:1.5px solid var(--dim);border-radius:6px;background:var(--panel);display:grid;place-content:center;cursor:pointer}
+.consent input::before{content:"";width:10px;height:5px;border-left:2px solid var(--amber-ink);border-bottom:2px solid var(--amber-ink);transform:translateY(-1px) rotate(-45deg) scale(0);transition:transform .12s}
+.consent input:checked{background:var(--amber);border-color:var(--amber)}
+.consent input:checked::before{transform:translateY(-1px) rotate(-45deg) scale(1)}
+.consent input:disabled{opacity:.45;cursor:not-allowed}
+.consent b{color:var(--text);font-weight:700}
+.send-hint{min-height:38px;margin:10px 2px 11px;color:var(--muted);font-size:11.5px;line-height:1.65}
+.upload-btn{appearance:none;width:100%;min-height:51px;border:none;border-radius:13px;background:linear-gradient(135deg,#ffd36d,var(--amber));color:var(--amber-ink);font-size:14.5px;font-weight:800;letter-spacing:-.01em;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;box-shadow:0 9px 25px rgba(245,166,35,.2);transition:transform .15s,box-shadow .15s,opacity .15s}
+.upload-btn svg{width:18px;height:18px}
+.upload-btn:hover:not(:disabled){box-shadow:0 11px 30px rgba(245,166,35,.29)}
+.upload-btn:active:not(:disabled){transform:translateY(1px)}
+.upload-btn:disabled{background:var(--panel-3);color:var(--dim);box-shadow:none;cursor:not-allowed}
+.progress-wrap{height:4px;border-radius:99px;overflow:hidden;background:var(--panel-3);margin-top:11px}
+.progress-bar{height:100%;width:0;background:linear-gradient(90deg,var(--amber),var(--cyan));transition:width .2s ease}
+.send-foot{font-size:10.5px;line-height:1.7;color:var(--dim);margin:11px 2px 0}
+.guide-panel{padding:16px 17px}
+.guide-panel h2{font-size:15px;margin-bottom:11px}
+.guide-row{display:flex;align-items:flex-start;gap:9px;padding:9px 0;border-top:1px solid var(--line)}
+.guide-row:first-of-type{border-top:none;padding-top:0}
+.guide-row:last-of-type{padding-bottom:0}
+.guide-ico{width:25px;height:25px;border-radius:8px;display:grid;place-items:center;flex:0 0 25px;background:var(--cyan-soft);color:var(--cyan)}
+.guide-ico svg{width:14px;height:14px}
+.guide-row b{display:block;font-size:12px;font-weight:700}.guide-row small{display:block;color:var(--muted);font-size:11px;line-height:1.65;margin-top:2px}
+.foot{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--dim);font-size:10.5px;line-height:1.6;margin:24px 3px 0}
+.foot a{text-decoration:none;color:var(--muted)}.foot a:hover{color:var(--text)}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,14px);opacity:0;pointer-events:none;z-index:60;max-width:calc(100vw - 32px);padding:9px 14px;border-radius:99px;background:var(--text);color:var(--bg);font-size:12px;font-weight:650;line-height:1.5;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.28);transition:opacity .2s,transform .2s}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media(max-width:390px){
+  .shell{padding-left:12px;padding-right:12px}
+  .top-inner{padding-left:12px;padding-right:12px}
+  .panel{padding:14px 12px;border-radius:17px}
+  .file-card{padding:11px 9px}
+  .back{padding:7px 8px;font-size:11px}
+  .file-size{margin-left:0}
+  .panel-tools{width:100%;justify-content:flex-start}
+  .panel-head{flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body data-app="loading" data-validation="loading" data-uploading="false">
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="/" aria-label="Lutista+ 相机控制台">
+      <svg class="bars" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="5" height="20" rx="1.2" fill="#FF4D4F"/><rect x="9.5" y="2" width="5" height="20" rx="1.2" fill="#2DD4BF"/><rect x="17" y="2" width="5" height="20" rx="1.2" fill="#3B82F6"/></svg>
+      <span class="brand-word"><b>LUTISTA<i>+</i></b><small>FLASH / Wireless Upload</small></span>
+    </a>
+    <a class="back" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>相机控制台</a>
+  </div>
+</header>
+
+<main class="shell">
+  <section class="hero" aria-labelledby="pageTitle">
+    <div>
+      <div class="eyebrow">FLASH / Browser relay</div>
+      <h1 id="pageTitle">把机内记录，<span>安全送达。</span></h1>
+      <p>从存储卡读取 FLASH 原始记录，在本机核对格式与 CRC32，再由你的浏览器上传到项目采集服务器。每一步都由你确认。</p>
+    </div>
+    <button class="collector-chip" id="collectorChip" type="button" aria-controls="settings" aria-expanded="false" title="打开连接设置">
+      <span class="chip-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span>
+      <span class="chip-copy"><small>当前采集主机</small><b id="collectorHost">未配置</b></span>
+      <span class="chip-edit">设置</span>
+    </button>
+  </section>
+
+  <div class="network-note" role="note">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+    <div><b>相机热点本身没有外网。</b> 上传由本页在浏览器里中继：请让相机接入外部热点 / 局域网，或使用能同时访问互联网的设备网络。上传途中请保持本页打开。</div>
+  </div>
+
+  <details class="settings" id="settings">
+    <summary>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.94 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.01A1.7 1.7 0 0 0 10 3.04V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.01A1.7 1.7 0 0 0 20.96 10H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+      连接设置
+      <span class="sum-extra">默认收起 · 仅保存在本机浏览器</span>
+    </summary>
+    <div class="settings-body">
+      <form id="settingsForm" novalidate>
+        <div class="settings-fields">
+          <div class="field">
+            <label for="collectorBase">采集服务器地址（collector base URL）</label>
+            <input id="collectorBase" name="collectorBase" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="collect.example.org（公网必须使用 HTTPS）">
+            <p class="field-hint">公网必须是 HTTPS；仅本机联调允许 http://127.0.0.1 或 http://localhost。可带路径前缀，不要带查询参数。</p>
+          </div>
+          <div class="field">
+            <label for="uploadToken">上传授权码 / token（可选）</label>
+            <input id="uploadToken" name="uploadToken" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="留空则不携带 Authorization">
+            <p class="field-hint">仅以 <code>Authorization: Bearer</code> 发给上方采集主机；不会放进 URL，也不会写到其他主机。</p>
+          </div>
+        </div>
+        <div class="settings-actions">
+          <button class="btn amber small" id="saveSettings" type="submit">保存到本机</button>
+          <button class="btn danger-quiet small" id="clearToken" type="button">清除授权码</button>
+          <span class="settings-msg" id="settingsMsg" role="status" aria-live="polite"></span>
+        </div>
+      </form>
+    </div>
+  </details>
+
+  <div class="alert" id="cameraAlert" role="alert" hidden>
+    <span class="alert-ico" aria-hidden="true">!</span>
+    <div class="alert-copy"><b>相机连接异常</b><p id="cameraAlertMsg"></p></div>
+    <button class="btn small" id="retryList" type="button">重试</button>
+  </div>
+
+  <div class="workspace">
+    <div class="primary">
+      <section class="panel" aria-labelledby="filesTitle">
+        <div class="panel-head">
+          <div class="title-wrap">
+            <div class="kicker"><span class="step">01</span> On-card records</div>
+            <h2 id="filesTitle">机内记录</h2>
+            <p class="panel-sub" id="driveHint">正在确认相机启动盘…</p>
+          </div>
+          <div class="panel-tools">
+            <button class="btn small ghost" id="refreshFiles" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-4M4 4v4h4M4 13a8 8 0 0 0 14.9 4M20 20v-4h-4"/></svg>刷新</button>
+            <button class="btn small" id="toggleAll" type="button" disabled>全选有效项</button>
+          </div>
+        </div>
+        <div id="selectionSummary" style="color:var(--muted);font-size:11.5px;margin:-2px 0 11px">尚未选择记录</div>
+        <div class="file-list" id="fileList" aria-live="polite"></div>
+        <div class="empty-state" id="emptyState" hidden>
+          <div class="empty-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></div>
+          <h3>还没有可上传的 FLASH 记录</h3>
+          <div class="empty-main">先在相机 FLASH → 导出到卡</div>
+          <p>导出文件会以 <b>FLxxxxxx.SFT</b> 出现在启动卡根目录。回到这里点「刷新」即可看到；非 FLASH 文件不会出现在列表中。</p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="metaTitle">
+        <div class="panel-head">
+          <div class="title-wrap">
+            <div class="kicker"><span class="step">02</span> Shooting context</div>
+            <h2 id="metaTitle">拍摄条件 <span style="font-size:11px;color:var(--dim);font-weight:500;letter-spacing:0">可选</span></h2>
+          </div>
+        </div>
+        <p class="meta-intro">原始记录只有时序，缺少现场的灯和曝光信息。<strong>建议填写拍摄条件</strong>，帮助项目理解这组数据；留空的字段不会发送。</p>
+        <form class="meta-form" id="metaForm" autocomplete="off" novalidate>
+          <div class="field span-2">
+            <label for="metaTester">匿名测试者代号 <span style="font-weight:500;color:var(--dim)">· 本地随机生成，不含设备序列号</span></label>
+            <div class="tester-row">
+              <input id="metaTester" name="tester" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="ANON-XXXXXXXX">
+              <button class="btn small" id="regenTester" type="button">换一个</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="metaLight">灯型号</label>
+            <input id="metaLight" name="light_model" type="text" maxlength="48" autocomplete="off" placeholder="例如：Godox V1 / AD200 Pro">
+          </div>
+          <div class="field">
+            <label for="metaTrigger">引闪器型号</label>
+            <input id="metaTrigger" name="trigger_model" type="text" maxlength="48" autocomplete="off" placeholder="例如：XPro II / X2T">
+          </div>
+          <div class="field">
+            <label for="metaPower">灯功率档</label>
+            <input id="metaPower" name="light_power" type="text" maxlength="24" autocomplete="off" placeholder="例如：1/4 · M 档">
+          </div>
+          <div class="field">
+            <label for="metaIso">ISO</label>
+            <input id="metaIso" name="iso" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="例如：400">
+          </div>
+          <div class="field span-2">
+            <label for="metaNotes">备注</label>
+            <textarea id="metaNotes" name="notes" maxlength="240" placeholder="例如：B 单触点与 A 对照；第三张明显偏暗。"></textarea>
+          </div>
+        </form>
+        <div class="privacy-strip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>请不要填写序列号、邮箱、位置、人物信息或照片。这里只提交上表内容与你选中的 <b>.SFT</b> 原始记录。</span>
+        </div>
+      </section>
+    </div>
+
+    <aside class="secondary">
+      <section class="panel send-panel" aria-labelledby="sendTitle">
+        <div class="panel-head">
+          <div class="title-wrap">
+            <div class="kicker"><span class="step">03</span> Review &amp; send</div>
+            <h2 id="sendTitle">确认并上传</h2>
+          </div>
+        </div>
+        <div class="send-overview">
+          <div class="send-count"><small>本次选择</small><b id="selectedCount">0 条记录</b></div>
+          <div class="send-target">上传到<b id="sendTarget">未配置采集主机</b></div>
+        </div>
+        <label class="consent" for="consent">
+          <input id="consent" type="checkbox">
+          <span><b>我同意将选中的机内记录上传到项目采集服务器用于分析。</b> 不会自动上传照片，也不会删除卡上的文件；仅在你点击上传后发送所选字节与已填写的可选元数据。</span>
+        </label>
+        <p class="send-hint" id="sendHint">先在「连接设置」填写采集服务器地址。</p>
+        <button class="upload-btn" id="uploadBtn" type="button" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          <span id="uploadLabel">上传所选记录</span>
+        </button>
+        <div class="progress-wrap" id="uploadProgress" hidden><div class="progress-bar" id="progressBar"></div></div>
+        <p class="send-foot">默认不会自动上传。失败记录可以单独重试；服务器按内容去重，相同记录重传不会重复入库。上传成功后卡上的原文件保持不变。</p>
+      </section>
+
+      <section class="panel guide-panel" aria-labelledby="guideTitle">
+        <h2 id="guideTitle">数据边界</h2>
+        <div class="guide-row">
+          <span class="guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg></span>
+          <div><b>只认卡根的 FLASH 记录</b><small>只列出普通文件且名称严格匹配 FL + 6 位大写十六进制 + .SFT。其他文件不会展示。</small></div>
+        </div>
+        <div class="guide-row">
+          <span class="guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+          <div><b>先校验，再上传</b><small>核对 SFT1 魔数、版本、头/行长度、事件数、文件总长与 CRC32。无效、截断或坏 CRC 的记录会被禁止上传。</small></div>
+        </div>
+        <div class="guide-row">
+          <span class="guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
+          <div><b>不会写卡或删卡</b><small>页面只读取状态、目录与你选中的记录，不会自动导出、重命名或删除 FLASH 数据。</small></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="foot">
+    <span>LUTISTA+ · FLASH 无线上传</span>
+    <span>本页完全内嵌、离线可用 · <a href="/">返回相机控制台</a></span>
+  </footer>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script id="flash-core">
+/* Pure SFT1 / URL / metadata helpers for upload.html. No DOM, no network, no storage. */
+(function(root, factory) {
+  "use strict";
+  var api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  if (root) root.S1FlashCore = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function() {
+  "use strict";
+  var MAGIC = 0x31544653;
+  var MAX_COUNT = 512;
+  var HEADER_SIZE = 80;
+  var ROW_SIZE = 32;
+  var MAX_BYTES = HEADER_SIZE + MAX_COUNT * ROW_SIZE + 4;
+  var TAG_NAMES = ["未指定", "A 无引闪", "B 单触点", "C 多触点", "D 全组"];
+  var FLAG_NAMES = ["记录已满", "时钟异常", "尺寸改变", "无效照片回调",
+                    "按键顺序异常", "停止时未松开", "照片格调改变", "观察时模式改变"];
+  var FLASH_NAME = /^FL[0-9A-F]{6}\.SFT$/;
+  var B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  var crcTable = null;
+
+  function isFlashFileName(name) {
+    return typeof name === "string" && FLASH_NAME.test(name);
+  }
+
+  function isRegularFlash(entry) {
+    return !!entry && typeof entry === "object" && entry.dir === 0 && isFlashFileName(entry.name);
+  }
+
+  function filterFlashEntries(entries) {
+    if (!Array.isArray(entries)) return [];
+    var seen = Object.create(null);
+    var out = [];
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i];
+      if (!isRegularFlash(entry) || seen[entry.name]) continue;
+      seen[entry.name] = true;
+      out.push(entry);
+    }
+    return out;
+  }
+
+  function driveRoot(drive) {
+    if (typeof drive !== "string" || !/^[ABab]$/.test(drive)) {
+      throw new Error("启动盘符必须是 A 或 B");
+    }
+    return drive.toUpperCase() + ":\\";
+  }
+
+  function makeLsUrl(drive) {
+    return "/api/ls?path=" + encodeURIComponent(driveRoot(drive));
+  }
+
+  function makeFileUrl(drive, name) {
+    if (!isFlashFileName(name)) throw new Error("非法的 FLASH 文件名");
+    return "/api/file?path=" + encodeURIComponent(driveRoot(drive) + name);
+  }
+
+  function bytesOf(input) {
+    if (input instanceof Uint8Array) return input;
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(input)) {
+      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    }
+    throw new TypeError("需要 Uint8Array 或 ArrayBuffer");
+  }
+
+  function ensureCrcTable() {
+    if (crcTable) return;
+    crcTable = new Uint32Array(256);
+    for (var i = 0; i < 256; i++) {
+      var c = i;
+      for (var j = 0; j < 8; j++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[i] = c >>> 0;
+    }
+  }
+
+  function crc32(input) {
+    ensureCrcTable();
+    var bytes = bytesOf(input);
+    var c = 0xFFFFFFFF;
+    for (var i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function describeFlags(flags) {
+    var f = (Number(flags) >>> 0);
+    var names = [];
+    for (var i = 0; i < FLAG_NAMES.length; i++) if (f & (1 << i)) names.push(FLAG_NAMES[i]);
+    var unknown = (f & ~0xFF) >>> 0;
+    if (unknown) names.push("其他标志位 0x" + unknown.toString(16).toUpperCase());
+    var hex = "0x" + f.toString(16).toUpperCase().padStart(2, "0");
+    return { hex: hex, names: names, healthy: names.length === 0,
+             text: "flags " + hex + " · " + (names.length ? names.join(" / ") : "正常") };
+  }
+
+  function failSft(msg, len) {
+    return { ok: false, error: msg, byteLength: len };
+  }
+
+  function validateSft1(input) {
+    var bytes;
+    try { bytes = bytesOf(input); } catch (_) { return failSft("文件内容不是有效的字节缓冲区", 0); }
+    var len = bytes.byteLength;
+    if (len < 84) return failSft("文件过短（仅 " + len + " B，无法读取完整 SFT1 头与 CRC 尾）", len);
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, len);
+    var u = function(off) { return dv.getUint32(off, true); };
+    if (u(0) !== MAGIC) return failSft("不是 SFT1 记录：magic 不匹配", len);
+    var version = u(4);
+    if (version !== 1) return failSft("SFT1 版本不受支持：" + version + "（应为 1）", len);
+    var headerSize = u(8);
+    if (headerSize !== HEADER_SIZE) return failSft("SFT1 header_size 异常：" + headerSize + "（应为 80）", len);
+    var rowSize = u(12);
+    if (rowSize !== ROW_SIZE) return failSft("SFT1 row_size 异常：" + rowSize + "（应为 32）", len);
+    var count = u(48);
+    if (count > MAX_COUNT) return failSft("SFT1 count 超过上限：" + count + "（最多 512 条事件）", len);
+    var wanted = 84 + ROW_SIZE * count;
+    if (len !== wanted) {
+      return failSft("文件长度不符：实际 " + len + " B，头声明 " + count + " 条事件应为 " + wanted + " B（可能被截断或多余）", len);
+    }
+    var actual = crc32(bytes.subarray(0, len - 4));
+    var expected = u(len - 4);
+    if (actual !== expected) {
+      return failSft("CRC32 校验失败：数据可能损坏，请重新导出", len);
+    }
+    var tag = u(20);
+    var flags = u(52);
+    var flagInfo = describeFlags(flags);
+    return {
+      ok: true,
+      info: {
+        byteLength: len, session: u(16), tag: tag,
+        tagName: tag < TAG_NAMES.length ? TAG_NAMES[tag] : "未知标签（" + tag + "）",
+        mapping: u(24), paceMs: u(28), begin: u(32), beginUi: u(36), end: u(40), endUi: u(44),
+        count: count, flags: flags, flagsSummary: flagInfo.text, flagNames: flagInfo.names,
+        dropped: u(56), hzHint: u(60), build: u(64), abi: u(68), options: u(72), reserved: u(76),
+        crc32: actual, crcHex: "0x" + actual.toString(16).padStart(8, "0").toUpperCase()
+      }
+    };
+  }
+
+  function validateCollectorBase(input) {
+    if (typeof input !== "string") return { ok: false, error: "请填写采集服务器地址。" };
+    var raw = input.trim();
+    if (!raw) return { ok: false, error: "请填写采集服务器地址。" };
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return { ok: false, error: "采集服务器地址包含无效字符。" };
+    var u;
+    try { u = new URL(raw); } catch (_) { return { ok: false, error: "采集服务器地址格式无效。" }; }
+    if (u.protocol !== "https:" && u.protocol !== "http:") {
+      return { ok: false, error: "采集服务器必须使用 HTTPS；仅本机联调允许 http://127.0.0.1 或 http://localhost。" };
+    }
+    if (u.username !== "" || u.password !== "") {
+      return { ok: false, error: "采集服务器地址不能包含用户名或密码。" };
+    }
+    if (u.search || u.hash || raw.indexOf("?") !== -1 || raw.indexOf("#") !== -1) {
+      return { ok: false, error: "采集服务器地址不能包含查询参数或 # 片段。" };
+    }
+    if (u.protocol === "http:" && u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
+      return { ok: false, error: "HTTP 仅允许 http://127.0.0.1 或 http://localhost；其他主机必须使用 HTTPS。" };
+    }
+    if (!u.hostname) return { ok: false, error: "采集服务器地址缺少主机名。" };
+    var path = u.pathname.replace(/\/+$/, "");
+    if (path === "/") path = "";
+    var base = u.origin + path;
+    return { ok: true, base: base, endpoint: base + "/api/flash/v1/sessions", host: u.host, origin: u.origin };
+  }
+
+  function utf8ToBase64Url(text) {
+    var bytes = new TextEncoder().encode(String(text));
+    var out = "";
+    for (var i = 0; i < bytes.length; i += 3) {
+      var a = bytes[i];
+      var hasB = i + 1 < bytes.length;
+      var hasC = i + 2 < bytes.length;
+      var n = (a << 16) | ((hasB ? bytes[i + 1] : 0) << 8) | (hasC ? bytes[i + 2] : 0);
+      out += B64URL.charAt((n >>> 18) & 63) + B64URL.charAt((n >>> 12) & 63);
+      if (hasB) out += B64URL.charAt((n >>> 6) & 63);
+      if (hasC) out += B64URL.charAt(n & 63);
+    }
+    return out;
+  }
+
+  function buildFlashMeta(fields) {
+    var src = fields && typeof fields === "object" ? fields : {};
+    function text(key) {
+      var v = src[key];
+      return v === undefined || v === null ? "" : String(v).trim();
+    }
+    var meta = { schema: 1 };
+    var tester = text("tester"); if (tester) meta.tester = tester;
+    var light = text("light_model"); if (light) meta.light_model = light;
+    var trigger = text("trigger_model"); if (trigger) meta.trigger_model = trigger;
+    var power = text("light_power"); if (power) meta.light_power = power;
+    var iso = text("iso");
+    if (iso) meta.iso = /^\d{1,9}$/.test(iso) ? Number(iso) : iso;
+    var notes = text("notes"); if (notes) meta.notes = notes;
+    var json = JSON.stringify(meta);
+    var headerValue = utf8ToBase64Url(json);
+    if (headerValue.length > 2048) throw new Error("拍摄条件过长（编码后不得超过 2048 字符）");
+    return { meta: meta, json: json, headerValue: headerValue };
+  }
+
+  function redactSecret(text, secret) {
+    var out = String(text === undefined || text === null ? "" : text);
+    var s = String(secret === undefined || secret === null ? "" : secret);
+    if (s) out = out.split(s).join("[已隐藏]");
+    return out;
+  }
+
+  function extractErrorText(text) {
+    var raw = String(text === undefined || text === null ? "" : text).trim();
+    if (!raw) return "";
+    var value = "";
+    try {
+      var j = JSON.parse(raw);
+      if (typeof j === "string") value = j;
+      else if (j && typeof j === "object") {
+        if (typeof j.error === "string") value = j.error;
+        else if (j.error && typeof j.error === "object") value = typeof j.error.message === "string" ? j.error.message : JSON.stringify(j.error);
+        if (!value && typeof j.message === "string") value = j.message;
+        if (!value && typeof j.detail === "string") value = j.detail;
+        if (!value && j.detail && typeof j.detail === "object") value = JSON.stringify(j.detail);
+      }
+    } catch (_) { /* Plain text is a valid error body too. */ }
+    if (!value) value = raw;
+    return value.replace(/\s+/g, " ").trim();
+  }
+
+  function describeHttpError(status, bodyText, secret) {
+    var detail = redactSecret(extractErrorText(bodyText), secret);
+    if (detail.length > 300) detail = detail.slice(0, 297) + "…";
+    return "HTTP " + status + (detail ? " · " + detail : "");
+  }
+
+  function parseReceipt(text) {
+    var j;
+    try { j = JSON.parse(String(text === undefined || text === null ? "" : text)); }
+    catch (_) { return { ok: false, error: "服务器回执不是有效 JSON" }; }
+    if (!j || typeof j !== "object" || Array.isArray(j)) return { ok: false, error: "服务器回执格式无效" };
+    var id = (typeof j.id === "string" || typeof j.id === "number") ? String(j.id).trim() : "";
+    var sha = typeof j.sha256 === "string" ? j.sha256.trim() : "";
+    if (!id) return { ok: false, error: "服务器回执缺少 id" };
+    if (!sha) return { ok: false, error: "服务器回执缺少 sha256" };
+    if (!/^[0-9a-fA-F]{64}$/.test(sha)) return { ok: false, error: "服务器回执的 sha256 格式无效" };
+    return { ok: true, receipt: { id: id, sha256: sha.toLowerCase(), duplicate: j.duplicate === true } };
+  }
+
+  return {
+    MAGIC: MAGIC, MAX_COUNT: MAX_COUNT, HEADER_SIZE: HEADER_SIZE, ROW_SIZE: ROW_SIZE, MAX_BYTES: MAX_BYTES,
+    TAG_NAMES: TAG_NAMES, FLAG_NAMES: FLAG_NAMES,
+    isFlashFileName: isFlashFileName, filterFlashEntries: filterFlashEntries,
+    driveRoot: driveRoot, makeLsUrl: makeLsUrl, makeFileUrl: makeFileUrl,
+    crc32: crc32, validateSft1: validateSft1, describeFlags: describeFlags,
+    validateCollectorBase: validateCollectorBase, utf8ToBase64Url: utf8ToBase64Url,
+    buildFlashMeta: buildFlashMeta, redactSecret: redactSecret,
+    extractErrorText: extractErrorText, describeHttpError: describeHttpError, parseReceipt: parseReceipt
+  };
+});
+</script>
+
+<script id="flash-app">
+(function() {
+  "use strict";
+  var C = window.S1FlashCore;
+  if (!C) return;
+  var BUILD_COLLECTOR = "__S1_FLASH_COLLECTOR__";
+  var DEFAULT_COLLECTOR = BUILD_COLLECTOR.indexOf("__S1_FLASH") === 0 ? "" : BUILD_COLLECTOR;
+  var STORE_BASE = "s1_flash_collector_v1";
+  var STORE_TOKEN = "s1_flash_token_v1";
+  var STORE_TESTER = "s1_flash_tester_v1";
+  var TOKEN_RE = /^[\x21-\x7E]+$/;
+
+  function $(id) { return document.getElementById(id); }
+  var els = {
+    collectorChip: $("collectorChip"), collectorHost: $("collectorHost"), settings: $("settings"),
+    settingsForm: $("settingsForm"), collectorBase: $("collectorBase"), uploadToken: $("uploadToken"),
+    clearToken: $("clearToken"), settingsMsg: $("settingsMsg"), cameraAlert: $("cameraAlert"),
+    cameraAlertMsg: $("cameraAlertMsg"), retryList: $("retryList"), refreshFiles: $("refreshFiles"),
+    toggleAll: $("toggleAll"), driveHint: $("driveHint"), selectionSummary: $("selectionSummary"),
+    fileList: $("fileList"), emptyState: $("emptyState"), metaForm: $("metaForm"), metaTester: $("metaTester"),
+    regenTester: $("regenTester"), metaLight: $("metaLight"), metaTrigger: $("metaTrigger"),
+    metaPower: $("metaPower"), metaIso: $("metaIso"), metaNotes: $("metaNotes"), consent: $("consent"),
+    sendHint: $("sendHint"), selectedCount: $("selectedCount"), sendTarget: $("sendTarget"),
+    uploadBtn: $("uploadBtn"), uploadLabel: $("uploadLabel"), uploadProgress: $("uploadProgress"),
+    progressBar: $("progressBar"), toast: $("toast")
+  };
+  var state = {
+    drive: "", collector: null, token: "", items: [], busy: false, loadSeq: 0,
+    consent: false
+  };
+  var toastTimer = 0;
+
+  function storageGet(key) {
+    try { return window.localStorage.getItem(key) || ""; } catch (_) { return ""; }
+  }
+  function storageSet(key, value) {
+    try {
+      if (value) window.localStorage.setItem(key, value);
+      else window.localStorage.removeItem(key);
+      return true;
+    } catch (_) { return false; }
+  }
+  function showToast(text) {
+    els.toast.textContent = text;
+    els.toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() { els.toast.classList.remove("show"); }, 2600);
+  }
+  function setSettingsMessage(text, isError) {
+    els.settingsMsg.textContent = text;
+    els.settingsMsg.classList.toggle("is-error", !!isError);
+  }
+  function formatBytes(n) {
+    if (typeof n !== "number" || !isFinite(n) || n < 0) return "大小未知";
+    var b = Math.round(n);
+    if (b < 1024) return b + " B";
+    var unit = b < 1024 * 1024 ? "KB" : "MB";
+    var val = unit === "KB" ? b / 1024 : b / 1048576;
+    return val.toFixed(val >= 100 ? 0 : 1) + " " + unit + " · " + b.toLocaleString("en-US") + " B";
+  }
+
+  function generateTesterCode() {
+    var alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    var arr = new Uint8Array(8);
+    if (window.crypto && typeof window.crypto.getRandomValues === "function") window.crypto.getRandomValues(arr);
+    else for (var j = 0; j < arr.length; j++) arr[j] = Math.floor(Math.random() * 256);
+    var code = "ANON-";
+    for (var i = 0; i < arr.length; i++) code += alphabet.charAt(arr[i] % alphabet.length);
+    return code;
+  }
+  function ensureTesterCode() {
+    var code = storageGet(STORE_TESTER);
+    if (!/^ANON-[A-Z2-9]{8}$/.test(code)) {
+      code = generateTesterCode();
+      storageSet(STORE_TESTER, code);
+    }
+    els.metaTester.value = code;
+  }
+
+  function paintCollector() {
+    if (state.collector) {
+      els.collectorHost.textContent = state.collector.host;
+      els.collectorChip.classList.add("is-ready");
+      els.collectorChip.title = "当前采集主机：" + state.collector.host + " · 点击更改";
+      els.collectorChip.setAttribute("aria-label", "当前采集主机 " + state.collector.host + "，点击打开连接设置");
+      els.sendTarget.textContent = state.collector.host;
+    } else {
+      els.collectorHost.textContent = "未配置";
+      els.collectorChip.classList.remove("is-ready");
+      els.collectorChip.title = "打开连接设置";
+      els.collectorChip.setAttribute("aria-label", "当前采集主机未配置，点击打开连接设置");
+      els.sendTarget.textContent = "未配置采集主机";
+    }
+  }
+
+  function readMetaFields() {
+    return {
+      tester: els.metaTester.value, light_model: els.metaLight.value,
+      trigger_model: els.metaTrigger.value, light_power: els.metaPower.value,
+      iso: els.metaIso.value, notes: els.metaNotes.value
+    };
+  }
+
+  function selectedValidItems() {
+    return state.items.filter(function(item) { return item.valid && item.selected; });
+  }
+
+  function syncItemControls(item) {
+    if (!item.row) return;
+    item.row.classList.toggle("is-selected", !!(item.valid && item.selected));
+    if (item.cb) {
+      item.cb.disabled = state.busy || !item.valid;
+      item.cb.checked = !!(item.valid && item.selected);
+    }
+    if (item.retryBtn) {
+      item.retryBtn.hidden = !(item.uploadState === "error" && item.valid && item.selected);
+      item.retryBtn.disabled = state.busy || !state.consent || !state.collector;
+    }
+  }
+
+  function paintControls() {
+    var selectable = state.items.filter(function(item) { return item.valid; });
+    var chosen = selectedValidItems();
+    var total = 0;
+    for (var i = 0; i < chosen.length; i++) total += chosen[i].bytes ? chosen[i].bytes.byteLength : 0;
+    els.selectionSummary.textContent = chosen.length
+      ? "已选 " + chosen.length + " 条 · " + formatBytes(total) : "尚未选择记录";
+    els.selectedCount.textContent = chosen.length + " 条记录";
+    var allSelected = selectable.length > 0 && selectable.every(function(item) { return item.selected; });
+    els.toggleAll.textContent = allSelected ? "取消全选" : "全选有效项";
+    els.toggleAll.disabled = state.busy || selectable.length === 0;
+    els.refreshFiles.disabled = state.busy;
+    els.consent.disabled = state.busy;
+    els.uploadBtn.disabled = state.busy || !state.consent || !state.collector || chosen.length === 0;
+    els.uploadLabel.textContent = state.busy ? "正在上传…" : (chosen.length ? "上传所选记录（" + chosen.length + "）" : "上传所选记录");
+
+    var hint;
+    if (state.busy) hint = "请保持本页打开，正在逐条校验并上传。";
+    else if (!state.collector) hint = "先在「连接设置」填写采集服务器地址。";
+    else if (!chosen.length) hint = "勾选已通过校验的记录后继续。";
+    else if (!state.consent) hint = "请先勾选下方上传同意。";
+    else hint = "将依次上传 " + chosen.length + " 条记录到 " + state.collector.host + "。";
+    els.sendHint.textContent = hint;
+    for (var j = 0; j < state.items.length; j++) syncItemControls(state.items[j]);
+  }
+
+  function paintUpload(item) {
+    if (!item.uploadEl) return;
+    var kind = item.uploadState || "idle";
+    item.row.dataset.upload = kind;
+    item.uploadEl.className = "upload-status" + (kind === "idle" ? "" : " is-" + kind);
+    item.uploadEl.hidden = kind === "idle";
+    if (kind === "idle") item.uploadEl.textContent = "";
+    else if (kind === "validating") item.uploadEl.textContent = "校验中 · 重新读取并核对 SFT1 与 CRC32…";
+    else if (kind === "uploading") item.uploadEl.textContent = "上传中 · 等待采集服务器回执…";
+    else item.uploadEl.textContent = item.uploadText || "";
+  }
+
+  function paintItem(item) {
+    var row = item.row;
+    if (!row) return;
+    row.dataset.validation = item.validation;
+    item.sizeEl.textContent = formatBytes(item.size);
+    var validationEl = item.validationText;
+    if (item.validation === "pending") {
+      item.factsEl.hidden = true;
+      validationEl.textContent = "校验中 · 读取并核对 SFT1 与 CRC32";
+    } else if (item.validation === "valid") {
+      item.factsEl.hidden = false;
+      item.tagFact.textContent = "TAG · " + item.info.tagName;
+      item.countFact.textContent = item.info.count + " 条事件";
+      item.flagFact.textContent = item.info.flagsSummary;
+      item.flagFact.classList.toggle("is-warn", item.info.flags !== 0);
+      validationEl.textContent = "SFT1 校验通过 · CRC32 正常";
+    } else {
+      item.factsEl.hidden = true;
+      validationEl.textContent = "无法上传 · " + (item.error || "记录无效");
+    }
+    paintUpload(item);
+    syncItemControls(item);
+  }
+
+  function createItem(entry) {
+    return {
+      name: entry.name, size: (typeof entry.size === "number" && isFinite(entry.size) && entry.size >= 0) ? entry.size : null,
+      valid: false, validation: "pending", error: "", info: null, bytes: null, selected: false,
+      uploadState: "idle", uploadText: "", receipt: null, row: null
+    };
+  }
+
+  function buildRow(item) {
+    var row = document.createElement("article");
+    row.className = "file-card";
+    row.dataset.file = item.name;
+    row.dataset.validation = "pending";
+    row.dataset.upload = "idle";
+    row.innerHTML =
+      '<div class="file-row">' +
+        '<label class="pick-hit" title="选择这条记录"><input class="pick" type="checkbox" aria-label="选择记录"></label>' +
+        '<div class="file-copy">' +
+          '<div class="file-head"><span class="file-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></span>' +
+            '<b class="file-name"></b><span class="file-size"></span></div>' +
+          '<div class="file-facts" hidden><span class="fact tag-fact"></span><span class="fact count-fact"></span><span class="fact flag-fact"></span></div>' +
+          '<div class="file-validation"><span class="state-dot" aria-hidden="true"></span><span class="validation-text"></span></div>' +
+          '<div class="upload-status" role="status" hidden></div>' +
+        '</div>' +
+        '<button class="retry-btn" type="button" hidden>重试</button>' +
+      '</div>';
+    item.row = row;
+    item.cb = row.querySelector(".pick");
+    item.nameEl = row.querySelector(".file-name");
+    item.sizeEl = row.querySelector(".file-size");
+    item.factsEl = row.querySelector(".file-facts");
+    item.tagFact = row.querySelector(".tag-fact");
+    item.countFact = row.querySelector(".count-fact");
+    item.flagFact = row.querySelector(".flag-fact");
+    item.validationText = row.querySelector(".validation-text");
+    item.uploadEl = row.querySelector(".upload-status");
+    item.retryBtn = row.querySelector(".retry-btn");
+    item.nameEl.textContent = item.name;
+    item.cb.addEventListener("change", function() {
+      if (state.busy || !item.valid) { item.cb.checked = false; return; }
+      item.selected = item.cb.checked;
+      paintControls();
+    });
+    item.retryBtn.addEventListener("click", function() {
+      if (state.busy || !item.valid || !item.selected) return;
+      if (!state.consent) { showToast("请先勾选上传同意"); return; }
+      uploadItems([item]);
+      return;
+    });
+    return row;
+  }
+
+  function renderFileList() {
+    els.fileList.innerHTML = "";
+    if (!state.items.length) {
+      els.emptyState.hidden = false;
+      return;
+    }
+    els.emptyState.hidden = true;
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < state.items.length; i++) {
+      var row = buildRow(state.items[i]);
+      frag.appendChild(row);
+      paintItem(state.items[i]);
+    }
+    els.fileList.appendChild(frag);
+  }
+
+  function setUploadState(item, kind, text, receipt) {
+    item.uploadState = kind;
+    item.uploadText = text || "";
+    if (receipt !== undefined) item.receipt = receipt;
+    paintUpload(item);
+    paintControls();
+  }
+
+  async function loadSft(item) {
+    var r;
+    try {
+      r = await fetch(C.makeFileUrl(state.drive, item.name), {
+        cache: "no-store", credentials: "same-origin"
+      });
+    } catch (_) { return { ok: false, error: "读取失败：相机连接中断" }; }
+    if (!r.ok) return { ok: false, error: "读取失败（HTTP " + r.status + "）" };
+    var buf;
+    try { buf = await r.arrayBuffer(); }
+    catch (_) { return { ok: false, error: "读取中断：相机响应不完整" }; }
+    var checked;
+    try { checked = C.validateSft1(buf); }
+    catch (_) { return { ok: false, error: "解析失败：无法读取 SFT1", byteLength: buf.byteLength }; }
+    if (!checked.ok) return { ok: false, error: checked.error, byteLength: buf.byteLength };
+    return { ok: true, byteLength: buf.byteLength, bytes: new Uint8Array(buf), info: checked.info };
+  }
+
+  async function validateItemForList(item, seq) {
+    item.validation = "pending";
+    paintItem(item);
+    var res = await loadSft(item);
+    if (seq !== state.loadSeq) return false;
+    if (typeof res.byteLength === "number") item.size = res.byteLength;
+    if (res.ok) {
+      item.valid = true; item.validation = "valid"; item.info = res.info; item.bytes = res.bytes; item.error = "";
+    } else {
+      item.valid = false; item.validation = "invalid"; item.info = null; item.bytes = null;
+      item.error = res.error; item.selected = false;
+    }
+    paintItem(item);
+    paintControls();
+    return !!res.ok;
+  }
+
+  async function validateAll(seq) {
+    for (var i = 0; i < state.items.length; i++) {
+      if (seq !== state.loadSeq) return;
+      await validateItemForList(state.items[i], seq);
+    }
+    if (seq === state.loadSeq) document.body.dataset.validation = "done";
+  }
+
+  function asUserError(message) { var e = new Error(message); e.userMessage = message; return e; }
+
+  async function refreshFiles() {
+    if (state.busy) return;
+    var seq = ++state.loadSeq;
+    state.consent = false;
+    els.consent.checked = false;
+    state.items = [];
+    els.cameraAlert.hidden = true;
+    els.emptyState.hidden = true;
+    els.fileList.innerHTML = '<div class="list-loading"><span class="spinner" aria-hidden="true"></span><div><b>正在读取相机存储卡…</b><small>确认启动盘与卡根目录的 FLASH 导出文件</small></div></div>';
+    els.driveHint.textContent = "正在确认相机启动盘…";
+    els.toggleAll.disabled = true;
+    document.body.dataset.app = "loading";
+    document.body.dataset.validation = "loading";
+    paintControls();
+    try {
+      var sr;
+      try { sr = await fetch("/api/status", { cache: "no-store", credentials: "same-origin" }); }
+      catch (_) { throw asUserError("无法连接相机服务，请确认仍与相机处于同一网络。"); }
+      if (!sr.ok) throw asUserError("相机状态接口返回 HTTP " + sr.status + "。");
+      var status;
+      try { status = await sr.json(); } catch (_) { throw asUserError("相机状态响应不是有效 JSON。"); }
+      if (seq !== state.loadSeq) return;
+      var root;
+      try { root = C.driveRoot(status && status.drive); }
+      catch (_) { throw asUserError("无法确认启动盘符：/api/status 未返回 A 或 B。"); }
+      state.drive = root.charAt(0);
+      els.driveHint.textContent = "启动盘 " + state.drive + ":\\ · 只列出卡根目录中匹配 FLxxxxxx.SFT 的普通文件";
+      var lr;
+      try { lr = await fetch(C.makeLsUrl(state.drive), { cache: "no-store", credentials: "same-origin" }); }
+      catch (_) { throw asUserError("读取卡根目录失败：相机连接中断。"); }
+      if (!lr.ok) throw asUserError("读取卡根目录失败（HTTP " + lr.status + "）。");
+      var entries;
+      try { entries = await lr.json(); } catch (_) { throw asUserError("卡根目录响应不是有效 JSON。"); }
+      if (!Array.isArray(entries)) throw asUserError("卡根目录响应格式异常。");
+      if (seq !== state.loadSeq) return;
+      var candidates = C.filterFlashEntries(entries);
+      state.items = candidates.map(createItem);
+      renderFileList();
+      document.body.dataset.app = "ready";
+      paintControls();
+      await validateAll(seq);
+    } catch (err) {
+      if (seq !== state.loadSeq) return;
+      state.items = [];
+      state.drive = "";
+      els.fileList.innerHTML = "";
+      els.emptyState.hidden = true;
+      els.driveHint.textContent = "等待相机连接";
+      els.cameraAlert.hidden = false;
+      els.cameraAlertMsg.textContent = (err && err.userMessage) || "读取相机数据失败，请重试。";
+      document.body.dataset.app = "error";
+      document.body.dataset.validation = "done";
+      paintControls();
+    }
+  }
+
+  async function uploadOne(item, collector, token, meta) {
+    setUploadState(item, "validating", "校验中 · 重新读取并核对 SFT1 与 CRC32…");
+    var fresh = await loadSft(item);
+    if (typeof fresh.byteLength === "number") item.size = fresh.byteLength;
+    if (!fresh.ok) {
+      item.valid = false; item.validation = "invalid"; item.info = null; item.bytes = null;
+      item.error = fresh.error; item.selected = false;
+      paintItem(item);
+      setUploadState(item, "error", "校验失败，未上传 · " + fresh.error);
+      return false;
+    }
+    item.valid = true; item.validation = "valid"; item.info = fresh.info; item.bytes = fresh.bytes; item.error = "";
+    paintItem(item);
+    setUploadState(item, "uploading", "上传中 · 等待采集服务器回执…");
+
+    var headers = { "Content-Type": "application/vnd.s1.sft", "X-Flash-Meta": meta.headerValue };
+    if (token) headers.Authorization = "Bearer " + token;
+    var response;
+    try {
+      response = await fetch(collector.endpoint, {
+        method: "POST", headers: headers, body: fresh.bytes, mode: "cors",
+        credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer"
+      });
+    } catch (_) {
+      setUploadState(item, "error", "上传失败 · 无法连接采集服务器（网络或 CORS 错误），请检查设置后重试。");
+      return false;
+    }
+    var raw = "";
+    try { raw = await response.text(); }
+    catch (_) {
+      setUploadState(item, "error", "上传失败 · 读取服务器响应中断，请重试。");
+      return false;
+    }
+    if (!response.ok) {
+      var httpError = C.describeHttpError(response.status, raw, token);
+      setUploadState(item, "error", "上传失败 · " + httpError + "。请重试。");
+      return false;
+    }
+    var parsed = C.parseReceipt(raw);
+    if (!parsed.ok) {
+      setUploadState(item, "error", "服务器回执无效 · " + C.redactSecret(parsed.error, token) + "。请重试。");
+      return false;
+    }
+    var receipt = {
+      id: C.redactSecret(parsed.receipt.id, token),
+      sha256: C.redactSecret(parsed.receipt.sha256, token),
+      duplicate: parsed.receipt.duplicate
+    };
+    item.selected = false;
+    item.receipt = receipt;
+    var message = "上传成功 · 回执 " + receipt.id + " · SHA-256 " + receipt.sha256;
+    if (receipt.duplicate) message += " · 服务器已有相同记录（幂等）";
+    setUploadState(item, "success", message, receipt);
+    return true;
+  }
+
+  async function uploadItems(requested) {
+    if (state.busy) return;
+    var chosen = requested.filter(function(item) { return item.valid && item.selected && state.items.indexOf(item) !== -1; });
+    if (!chosen.length) return;
+    if (!state.consent) { showToast("请先勾选上传同意"); paintControls(); return; }
+    if (!state.collector) {
+      els.settings.open = true;
+      setSettingsMessage("请先填写有效的采集服务器地址。", true);
+      showToast("请先配置采集服务器");
+      return;
+    }
+    var token = state.token || "";
+    if (token && !TOKEN_RE.test(token)) { showToast("授权码格式无效，请到连接设置重新保存"); return; }
+    var meta;
+    try { meta = C.buildFlashMeta(readMetaFields()); }
+    catch (err) { showToast((err && err.message) || "拍摄条件过长，请精简后再试"); return; }
+    var collector = state.collector;
+    state.busy = true;
+    document.body.dataset.uploading = "true";
+    els.uploadProgress.hidden = false;
+    els.progressBar.style.width = "0%";
+    paintControls();
+    var ok = 0, failed = 0;
+    try {
+      for (var i = 0; i < chosen.length; i++) {
+        els.progressBar.style.width = Math.round((i / chosen.length) * 100) + "%";
+        var success = false;
+        try { success = await uploadOne(chosen[i], collector, token, meta); }
+        catch (_) {
+          setUploadState(chosen[i], "error", "上传失败 · 页面处理异常，请重试。");
+        }
+        if (success) ok++; else failed++;
+        els.progressBar.style.width = Math.round(((i + 1) / chosen.length) * 100) + "%";
+      }
+    } finally {
+      state.busy = false;
+      document.body.dataset.uploading = "false";
+      els.uploadProgress.hidden = true;
+      paintControls();
+    }
+    if (ok && !failed) showToast("已上传 " + ok + " 条记录");
+    else if (ok && failed) showToast("已成功 " + ok + " 条，" + failed + " 条失败，可重试");
+    else showToast(failed + " 条上传失败，可重试");
+  }
+
+  function saveSettings() {
+    var parsed = C.validateCollectorBase(els.collectorBase.value);
+    if (!parsed.ok) {
+      els.settings.open = true;
+      setSettingsMessage(parsed.error, true);
+      els.collectorBase.focus();
+      return;
+    }
+    var token = els.uploadToken.value.trim();
+    if (token && !TOKEN_RE.test(token)) {
+      els.settings.open = true;
+      setSettingsMessage("授权码只能包含可见 ASCII 字符，不能有空格或换行。", true);
+      els.uploadToken.focus();
+      return;
+    }
+    state.collector = parsed;
+    state.token = token;
+    els.collectorBase.value = parsed.base;
+    els.uploadToken.value = token;
+    var savedBase = storageSet(STORE_BASE, parsed.base);
+    var savedToken = token ? storageSet(STORE_TOKEN, token) : (storageSet(STORE_TOKEN, ""), true);
+    paintCollector();
+    paintControls();
+    var persisted = savedBase && savedToken;
+    setSettingsMessage(persisted ? "已保存到本机浏览器。" : "已应用；但浏览器禁止写入本地存储，刷新后不会保留。", false);
+    showToast("连接设置已保存");
+    els.settings.open = false;
+  }
+
+  function clearSavedToken() {
+    els.uploadToken.value = "";
+    state.token = "";
+    storageSet(STORE_TOKEN, "");
+    setSettingsMessage("授权码已清除。", false);
+    paintControls();
+  }
+
+  function bindEvents() {
+    els.settingsForm.addEventListener("submit", function(e) { e.preventDefault(); saveSettings(); });
+    els.clearToken.addEventListener("click", clearSavedToken);
+    els.collectorChip.addEventListener("click", function() {
+      els.settings.open = true;
+      els.settings.scrollIntoView({ block: "nearest" });
+      els.collectorBase.focus({ preventScroll: true });
+    });
+    els.settings.addEventListener("toggle", function() {
+      els.collectorChip.setAttribute("aria-expanded", els.settings.open ? "true" : "false");
+    });
+    els.refreshFiles.addEventListener("click", function() { if (!state.busy) refreshFiles(); });
+    els.retryList.addEventListener("click", function() { if (!state.busy) refreshFiles(); });
+    els.toggleAll.addEventListener("click", function() {
+      if (state.busy) return;
+      var valid = state.items.filter(function(item) { return item.valid; });
+      if (!valid.length) return;
+      var all = valid.every(function(item) { return item.selected; });
+      for (var i = 0; i < valid.length; i++) valid[i].selected = !all;
+      paintControls();
+    });
+    els.consent.addEventListener("change", function() {
+      state.consent = !!els.consent.checked;
+      paintControls();
+    });
+    els.uploadBtn.addEventListener("click", function() {
+      if (els.uploadBtn.disabled) return;
+      uploadItems(selectedValidItems());
+    });
+    els.regenTester.addEventListener("click", function() {
+      var code = generateTesterCode();
+      els.metaTester.value = code;
+      storageSet(STORE_TESTER, code);
+      showToast("已生成本地匿名测试者代号");
+    });
+    els.metaForm.addEventListener("submit", function(e) { e.preventDefault(); });
+  }
+
+  function init() {
+    ensureTesterCode();
+    var savedBase = storageGet(STORE_BASE);
+    var initialBase = savedBase || DEFAULT_COLLECTOR;
+    els.collectorBase.value = initialBase;
+    var parsed = C.validateCollectorBase(initialBase);
+    if (parsed.ok) {
+      state.collector = parsed;
+      els.collectorBase.value = parsed.base;
+    } else if (savedBase) {
+      setSettingsMessage(parsed.error, true);
+    }
+    state.token = storageGet(STORE_TOKEN);
+    els.uploadToken.value = state.token;
+    bindEvents();
+    paintCollector();
+    paintControls();
+    refreshFiles();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
