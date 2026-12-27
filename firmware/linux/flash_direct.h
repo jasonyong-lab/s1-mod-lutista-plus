@@ -3,6 +3,7 @@
 #include "flash_destination.h"
 
 #define FLASH_ENDPOINT S1_FLASH_BASE "/api/flash/v1/sessions"
+#define FLASH_HEALTH S1_FLASH_BASE "/api/flash/v1/health"
 #define FLASH_CFG_MAGIC "S1-FLASH-UPLOAD/1\n" S1_FLASH_BASE "\n"
 #define FLASH_RESP_CAP 1024u
 #define FLASH_ARG_CAP  1100u
@@ -46,10 +47,12 @@ static int flash_active(void) {
 }
 
 static int flash_wait(uint32_t ticks) {
-    while (ticks--) {
+    while (ticks) {
         if (!flash_active()) return 0;
         g_ctrl->linux_heartbeat++;
-        sleep_ms(100u);
+        unsigned step = ticks >= 5u ? 5u : 1u;
+        sleep_ms(100u * step);
+        ticks -= step;
     }
     return flash_active();
 }
@@ -156,33 +159,41 @@ static void flash_fdpath(char *path, int fd, int body) {
     path[s.len] = 0;
 }
 
-static int flash_post(uint32_t n, const char *cfg) {
-    int key = flash_pipe(cfg, slen(cfg));
+/* n == 0 is a public, authenticated-TLS health check. No credential
+ * or record pipe exists until the collector is actually reachable. */
+static int flash_transfer(uint32_t n, const char *cfg) {
+    int key = n ? flash_pipe(cfg, slen(cfg)) : -1;
     int ca = flash_pipe(flash_root, sizeof(flash_root));
-    int body = flash_pipe(sft, n);
+    int body = n ? flash_pipe(sft, n) : -1;
     int output[2] = {-1, -1};
     long pid = -1;
-    if (key >= 3 && ca >= 3 && body >= 3 && !sc1(FLASH_SYS_PIPE, (long)output) && flash_active())
+    if ((!n || (key >= 3 && body >= 3)) && ca >= 3 && !sc1(FLASH_SYS_PIPE, (long)output) && flash_active())
         pid = sc0(__NR_fork);
     if (pid == 0) {
         char capath[32], payload[32];
         flash_fdpath(capath, ca, 0);
-        flash_fdpath(payload, body, 1);
+        if (n) flash_fdpath(payload, body, 1);
         char *argv[] = {
             "/usr/bin/curl", "-q", "--silent", "--ipv4", "--proto", "=https", "--tlsv1.2",
             "--cacert", capath, "--connect-timeout", "5", "--max-time", "12",
             "--max-filesize", "768", "--max-redirs", "0",
+            "--write-out", "\n%{http_code}:%{content_type}",
             "--config", "-", "--header", "Content-Type: application/vnd.s1.sft",
             "--header", "Expect:", "--data-binary", payload,
-            "--write-out", "\n%{http_code}:%{content_type}", FLASH_ENDPOINT, 0
+            FLASH_ENDPOINT, 0
         };
+        if (!n) {
+            unsigned i = 0;
+            while (argv[i] && !seq(argv[i], "--config")) ++i;
+            if (argv[i]) { argv[i] = FLASH_HEALTH; argv[i+1] = 0; }
+        }
         char *envp[] = {"LD_LIBRARY_PATH=/usr/pvc/lib", 0};
         sc1(__NR_close, output[0]);
         if (!sc2(FLASH_SYS_PRCTL, 1 /* PR_SET_PDEATHSIG */, 9) &&
             sc0(FLASH_SYS_GETPPID) == (long)g_my_pid &&
-            sc2(FLASH_SYS_DUP2, key, 0) == 0 && sc2(FLASH_SYS_DUP2, output[1], 1) == 1 &&
+            (!n || sc2(FLASH_SYS_DUP2, key, 0) == 0) && sc2(FLASH_SYS_DUP2, output[1], 1) == 1 &&
             flash_active()) {
-            sc1(__NR_close, key);
+            if (n) sc1(__NR_close, key);
             sc1(__NR_close, output[1]);
             sc3(__NR_execve, (long)argv[0], (long)argv, (long)envp);
         }
@@ -218,7 +229,12 @@ static int flash_post(uint32_t n, const char *cfg) {
             result = S1_F_RECEIPT;
             if (got > 0 && (uint32_t)got < sizeof(response)) {
                 response[got] = 0;
-                result = flash_receipt(response, (uint32_t)got, n);
+                if (n) result = flash_receipt(response, (uint32_t)got, n);
+                else {
+                    static const char health[] = "{\"ok\":true,\"service\":\"s1-flash-collector\",\"api\":1}\n200:application/json; charset=utf-8";
+                    result = (uint32_t)got == sizeof(health)-1u && seq(response,health)
+                             ? S1_F_OK : S1_F_NETWORK;
+                }
             }
         } else if (rc == pid && !(status & 0x7f)) {
             int code = status >> 8;
@@ -232,7 +248,7 @@ static int flash_post(uint32_t n, const char *cfg) {
     return result;
 }
 
-static int flash_upload(const char *name) {
+static int flash_upload(const char *name, int online, unsigned *posts) {
     if (flash_request(S1_BR_CMD_FLASH_READ, name) != S1_BR_OK) return S1_F_IO;
     uint32_t n = g_ctrl->data_len;
     if (n < 116u || n > sizeof(sft)) return S1_F_INVALID;
@@ -251,7 +267,14 @@ static int flash_upload(const char *name) {
             result = S1_F_NETWORK;
         else {
             g_ctrl->flags = S1_F_SENDING;
-            result = flash_post(n, cfg);
+            if (!online) {
+                flash_clear(cfg, sizeof(cfg));
+                result = flash_transfer(0u, 0);
+                if (result != S1_F_OK) return result;
+                if (!flash_active() || !flash_key(cfg)) return S1_F_CONFIG;
+            }
+            ++*posts;
+            result = flash_transfer(n, cfg);
         }
     }
     flash_clear(cfg, sizeof(cfg));
@@ -272,6 +295,7 @@ static void flash_session(void) {
     flash_clear(cfg, sizeof(cfg));
     if (!ok) { g_ctrl->flags = S1_F_CONFIG; return; }
     g_ctrl->flags = S1_F_IDLE;
+    unsigned delay = 120u;
     while (flash_active()) {
         int rc = flash_request(S1_BR_CMD_FLASH_LIST, 0);
         if (rc == S1_BR_ERR_OVERFLOW) { g_ctrl->flags = S1_F_FULL; return; }
@@ -283,16 +307,24 @@ static void flash_session(void) {
                 pending[i][j] = (char)g_data[i*FLASH_NAME_LEN+j];
             pending[i][FLASH_NAME_LEN] = 0;
         }
+        int online = 0;
         for (uint32_t i = 0; i < count && flash_active(); ++i) {
             if (flash_seen(pending[i])) continue;
             if (done_count >= S1_FLASH_BATCH) { g_ctrl->flags = S1_F_FULL; return; }
             int result;
+            unsigned posts = 0;
             for (unsigned attempt = 0;; ++attempt) {
-                result = flash_upload(pending[i]);
+                result = flash_upload(pending[i], online, &posts);
+                online = result == S1_F_OK;
                 flash_clear(sft, sizeof(sft));
                 if (!flash_active()) return;
                 g_ctrl->flags = (uint32_t)result;
                 if (result == S1_F_OK || result == S1_F_INVALID) break;
+                if (posts >= 3u) return;
+                if (result == S1_F_NETWORK && attempt >= 2u) {
+                    if (!flash_wait(1200u)) return;
+                    continue;
+                }
                 if (attempt >= 2u || (result != S1_F_NETWORK && result != S1_F_IO &&
                                       result != S1_F_LIMIT)) return;
                 if (!flash_wait(result == S1_F_LIMIT ? 600u : (attempt ? 300u : 100u))) return;
@@ -301,9 +333,11 @@ static void flash_session(void) {
             else g_ctrl->flash_skip++;
             for (unsigned j = 0; j <= FLASH_NAME_LEN; ++j) done[done_count][j] = pending[i][j];
             done_count++;
+            delay = 120u;
             if (!flash_wait(20u)) return;
         }
-        if (!flash_wait(120u)) return;
+        if (!flash_wait(delay)) return;
+        if (delay < 480u) delay *= 2u;
     }
 }
 
@@ -327,6 +361,6 @@ static void flash_loop(void) {
             flash_clear(g_data, S1_FLASH_LIMIT);
         }
         g_ctrl->linux_heartbeat++;
-        sleep_ms(100u);
+        sleep_ms(500u);
     }
 }
