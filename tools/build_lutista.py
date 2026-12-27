@@ -12,6 +12,7 @@ Enforces:
 from __future__ import annotations
 
 import gzip
+import base64
 import hashlib
 import json
 import os
@@ -373,9 +374,12 @@ def _c_u8_array(name: str, data: bytes) -> str:
     return f"static const uint8_t {name}[{len(data)}] = {{\n" + ",\n".join(rows) + "\n};\n"
 
 
+FLASH_COLLECTOR = "https://xn--29s59y3n6a.site/flash"
+
+
 def _flash_collector_url() -> str:
-    """Validate the build-time collector default; an unset value means no default."""
-    raw = os.environ.get("S1_FLASH_COLLECTOR_URL", "").strip()
+    """Web builds default to the project collector. Explicit empty opts out."""
+    raw = os.environ.get("S1_FLASH_COLLECTOR_URL", FLASH_COLLECTOR).strip()
     if not raw:
         return ""
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
@@ -404,7 +408,7 @@ def _js_string_for_html(value: str) -> str:
             .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
 
 
-def build_linux_web_elf(out_file: Path) -> None:
+def build_linux_web_elf(out_file: Path, *, direct: bool = False) -> None:
     """Compress both offline pages + PNG icons -> build/s1_web_ui_gz.h and compile S1_WEB.ELF."""
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -416,6 +420,17 @@ def build_linux_web_elf(out_file: Path) -> None:
     if flash_raw.count(flash_placeholder) != 1:
         raise RuntimeError("flash.html must contain exactly one collector placeholder")
     collector = _flash_collector_url()
+    if direct:
+        if collector != FLASH_COLLECTOR:
+            raise RuntimeError("Direct upload requires the exact project HTTPS destination")
+        # Public root from https://letsencrypt.org/certs/isrgrootx1.pem
+        pem = (LINUX_DIR / "isrgrootx1.crt").read_text(encoding="ascii")
+        der = base64.b64decode("".join(pem.splitlines()[1:-1]), validate=True)
+        if hashlib.sha256(der).hexdigest() != "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6":
+            raise RuntimeError("Unexpected ISRG Root X1")
+        (BUILD_DIR / "flash_destination.h").write_text(
+            f'#define S1_FLASH_BASE "{collector}"\n' +
+            _c_u8_array("flash_root", pem.encode("ascii")), encoding="ascii")
     flash_built = flash_raw.replace(flash_placeholder, _js_string_for_html(collector).encode("ascii"))
     flash_gz = gzip.compress(flash_built, compresslevel=9, mtime=0)
     png192 = _make_bars_png(192)
@@ -461,6 +476,8 @@ SECTIONS {
         "-ffreestanding", "-fno-builtin", "-fno-common", "-fno-stack-protector",
         "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ]
+    if direct:
+        cflags += ["-DS1_FLASH_DIRECT=1", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
     run([GCC, *cflags, f"-I{ABI_DIR}", f"-I{BUILD_DIR}", "-c", str(LINUX_DIR / "s1_web.c"), "-o", str(obj_path)])
     run([GCC, *cflags, "-nostdlib", "-static", "-Wl,--build-id=none", f"-T{ld_path}", str(obj_path), "-o", str(elf_path)])
     out_file.write_bytes(elf_path.read_bytes())
@@ -468,10 +485,32 @@ SECTIONS {
     if sz >= 0x40000:
         raise RuntimeError(f"S1_WEB.ELF size {sz} exceeds 256 KiB staging window")
     (BUILD_DIR / "s1_web_pin.h").write_text(
+        f"#define S1_FLASH_DIRECT {int(direct)}\n" +
         f"#define S1_WEB_BYTES {sz}u\n" +
         _c_u8_array("s1_web_digest", hashlib.sha256(out_file.read_bytes()).digest()),
         encoding="ascii")
-    print(f"[OK] Built {out_file.name:12s}: {sz:6d} B (static ARMv7 Linux EABI ELF, port 8080)")
+    profile = "outbound FLASH only" if direct else "port 8080"
+    print(f"[OK] Built {out_file.name:12s}: {sz:6d} B (static ARMv7 Linux EABI ELF, {profile})")
+
+
+def build_flash_direct(folder: Path) -> None:
+    """Produce only a matched outbound-only pair, in a separate build directory."""
+    global BUILD_DIR, SD_OUT
+    saved = BUILD_DIR, SD_OUT
+    try:
+        BUILD_DIR, SD_OUT = BUILD_DIR / "direct", folder
+        BUILD_DIR.mkdir(parents=True, exist_ok=True)
+        SD_OUT.mkdir(parents=True, exist_ok=True)
+        build_linux_kstub()
+        build_linux_web_elf(SD_OUT / "S1_WEB.ELF", direct=True)
+        build_blob(
+            name="REMOTE", sources=[PLUG_DIR / "remote_plugin.c"],
+            base_va=S1_PLUGIN_ARENA_VA + 3 * S1_PLUGIN_SLOT_SIZE,
+            max_size=S1_PLUGIN_SLOT_SIZE, entry_section=".text.plugin_init",
+            entry_sym="plugin_init", hdr_magic=S1_PLUGIN_HDR_MAGIC,
+            abi_minor=5, out_file=SD_OUT / "REMOTE.S1P")
+    finally:
+        BUILD_DIR, SD_OUT = saved
 
 
 def main() -> None:

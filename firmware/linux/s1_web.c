@@ -295,7 +295,7 @@ static void refresh_ip_str(void) {
     if (!g_ctrl) return;
     if (g_my_pid > 0u) {
         g_ctrl->linux_pid   = g_my_pid;
-        g_ctrl->linux_port  = S1_WEB_HTTP_PORT;
+        g_ctrl->linux_port  = S1_FLASH_DIRECT ? 0u : S1_WEB_HTTP_PORT;
         g_ctrl->linux_ready = 1u;
     }
     char ip[24];
@@ -310,11 +310,12 @@ static void refresh_ip_str(void) {
 }
 
 static int write_tmp_file(const char *path, const char *data, uint32_t len) {
-    long fd = sc3(__NR_open, (long)path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (S1_FLASH_DIRECT) sc1(10 /* unlink */, (long)path);
+    long fd = sc3(__NR_open, (long)path, O_WRONLY | O_CREAT |
+                  (S1_FLASH_DIRECT ? 0x80 /* O_EXCL */ : O_TRUNC), 0600);
     if (fd < 0) return -1;
-    sc3(__NR_write, fd, (long)data, (long)len);
-    sc1(__NR_close, fd);
-    return 0;
+    long written = sc3(__NR_write, fd, (long)data, (long)len);
+    return sc1(__NR_close, fd) == 0 && written == (long)len ? 0 : -1;
 }
 
 static int run_sh_cmd(const char *cmd) {
@@ -365,14 +366,10 @@ static const char k_sta_run_cmd[] =
     "  sleep 1; i=$((i+1)); "
     "done; "
     "sleep 1; "
-    "ST=$(/usr/pvc/bin/wpa_cli -iwlan0 status 2>/dev/null | tr '\\n' ' '); "
-    "echo \"[s1_sta] $ST\" > /dev/kmsg 2>/dev/null; "
     "/sbin/dhcpcd -L -t 20 wlan0 >/tmp/s1_dhcpcd.log 2>&1; "
     "if ! ifconfig wlan0 2>/dev/null | grep -q 'inet addr:'; then "
     "  sleep 1; /sbin/dhclient -1 wlan0 >/tmp/s1_dhcpcd.log 2>&1 || /sbin/dhcpcd -L -t 10 wlan0 >>/tmp/s1_dhcpcd.log 2>&1; "
-    "fi; "
-    "LG=$(head -n 4 /tmp/s1_wpa.log /tmp/s1_dhcpcd.log 2>/dev/null | tr '\\n' ' '); "
-    "echo \"[s1_sta_log] $LG\" > /dev/kmsg 2>/dev/null";
+    "fi";
 
 static const char k_wifi_stop_cmd[] =
     "pkill hostapd 2>/dev/null; pkill dhcpd 2>/dev/null; "
@@ -390,7 +387,7 @@ static void handle_wifi_control(void) {
     if (want == S1_WIFI_CMD_IDLE) return;
     g_ctrl->want_wifi = S1_WIFI_CMD_IDLE;
 
-    if (want == S1_WIFI_CMD_START_AP) {
+    if (want == S1_WIFI_CMD_START_AP && !S1_FLASH_DIRECT) {
         g_ctrl->wifi_state = S1_WIFI_ST_STARTING;
         if (!wmt_wifi_ready()) {
             cstr_to_vol(g_ctrl->ip_str, sizeof(g_ctrl->ip_str), "");
@@ -431,6 +428,20 @@ static void handle_wifi_control(void) {
         char ssid[32], pass[32], conf[512];
         vol_to_cstr(ssid, sizeof(ssid), g_ctrl->sta_ssid);
         vol_to_cstr(pass, sizeof(pass), g_ctrl->sta_pass);
+        if (S1_FLASH_DIRECT) {
+            if (!ssid[0] || (pass[0] && slen(pass) < 8u)) {
+                g_ctrl->wifi_state = S1_WIFI_ST_ERR;
+                return;
+            }
+            for (unsigned i = 0u; i < 2u; ++i) {
+                for (const char *s = i ? pass : ssid; *s; ++s) {
+                    if ((uint8_t)*s < 32u || *s == '"' || *s == '\\') {
+                        g_ctrl->wifi_state = S1_WIFI_ST_ERR;
+                        return;
+                    }
+                }
+            }
+        }
         StrBuf b = { conf, 0u, sizeof(conf) };
         sb_puts(&b, "ctrl_interface=/var/run/wpa_supplicant\ncountry=CN\nap_scan=1\nnetwork={\n  ssid=\"");
         sb_puts(&b, ssid); sb_puts(&b, "\"\n  scan_ssid=1\n");
@@ -441,8 +452,12 @@ static void handle_wifi_control(void) {
             sb_puts(&b, "  key_mgmt=NONE\n");
         }
         sb_puts(&b, "}\n");
-        write_tmp_file("/tmp/s1_wpa.conf", conf, b.len);
+        if (write_tmp_file("/tmp/s1_wpa.conf", conf, b.len) != 0) {
+            g_ctrl->wifi_state = S1_WIFI_ST_ERR;
+            return;
+        }
         run_sh_cmd(k_sta_run_cmd);
+        if (S1_FLASH_DIRECT) sc1(10 /* unlink */, (long)"/tmp/s1_wpa.conf");
         char ip[24];
         int got_ip = 0;
         for (int tries = 0; tries < 20; ++tries) {
@@ -1378,6 +1393,10 @@ static void handle_client(int cfd) {
     send_http_resp(cfd, "404 Not Found", "text/plain", "not found", 9u);
 }
 
+#if S1_FLASH_DIRECT
+#include "flash_direct.h"
+#endif
+
 __attribute__((used))
 static void server_main(void) {
     long pid = sc0(__NR_fork);
@@ -1397,7 +1416,8 @@ static void server_main(void) {
             g_data_cap = S1_BRIDGE_DATA_SIZE;
 
             /* Read S1ElfStageHdr @ 0x810B0000 to locate 512 KiB Normal-Non-Cacheable RAM buffer */
-            long shmap = sc6(__NR_mmap2, 0, 4096, PROT_READ, MAP_SHARED, memfd, S1_ELF_STAGE_HDR_PA >> 12);
+            long shmap = S1_FLASH_DIRECT ? -1 :
+                sc6(__NR_mmap2, 0, 4096, PROT_READ, MAP_SHARED, memfd, S1_ELF_STAGE_HDR_PA >> 12);
             if ((uint32_t)shmap < 0xFFFFF000u) {
                 const volatile S1ElfStageHdr *sh = (const volatile S1ElfStageHdr *)(uintptr_t)shmap;
                 uint32_t fpa = sh->fast_buf_pa;
@@ -1416,13 +1436,13 @@ static void server_main(void) {
 
             uint32_t my_pid = (uint32_t)sc0(__NR_getpid);
             g_my_pid = my_pid;
-            if (g_ctrl->rtos_reserved > 1u && g_ctrl->rtos_reserved != my_pid) {
-                sc2(__NR_kill, (long)g_ctrl->rtos_reserved, 9 /* SIGKILL */);
-                g_ctrl->rtos_reserved = 0u;
-                sleep_ms(150u);
+            if (S1_FLASH_DIRECT && (g_ctrl->magic != S1_BRIDGE_MAGIC ||
+                    g_ctrl->version != S1_BRIDGE_VERSION || !g_ctrl->rtos_ready)) {
+                sc1(__NR_exit, 5);
+                return;
             }
             g_ctrl->linux_pid       = my_pid;
-            g_ctrl->linux_port      = S1_WEB_HTTP_PORT;
+            g_ctrl->linux_port      = S1_FLASH_DIRECT ? 0u : S1_WEB_HTTP_PORT;
             g_ctrl->linux_last_err  = 0;
             g_ctrl->linux_heartbeat = 1u;
             g_ctrl->linux_ready     = 1u;
@@ -1430,6 +1450,10 @@ static void server_main(void) {
         sc1(__NR_close, memfd);
     }
 
+#if S1_FLASH_DIRECT
+    if (g_ctrl) flash_loop();
+    return;
+#endif
     int sfd = (int)sc3(__NR_socket, AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) { if (g_ctrl) g_ctrl->linux_last_err = sfd; sc1(__NR_exit, 2); }
 

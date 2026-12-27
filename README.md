@@ -67,13 +67,23 @@
   - `REMOTE.S1P`（Slot 3, Zero-FPU）+ `S1_WEB.ELF`（ARMv7 静态 Linux 服务）：**纯内存零改 rootfs 的机内 Wi-Fi 伴侣与高速文件传输服务**（页签 `REMOTE`，支持合并浮窗与双行连接/关闭 Toast 通知；**使用前需在相机原厂菜单开启蓝牙功能以保持 MT6630 驱动常驻，无需配对手机**）。开机 100% 只读，按需开启 **相机 2.4G AP（实测 3.4 MB/s）** 或 **连接外部 5G 热点（实测 7.7 MB/s，打满 MT6630 物理上限）**，内置自适应深浅色离线 PWA 网页（Gzip 压缩嵌入），支持全插件远程控制与网页端重命名弹窗、LUT 一键上传自动 8.3 + `LIST.TXT` + 远程扫描/建缓存、相册缩略图自动去黑边、灯箱左右滑动切图与视频在线播放、**多选流式零压缩 `.zip` 打包 / 逐个下载**，以及 **EXIF/XMP 星级实时识别与原地 1 字节无损单张/批量打星**。
   - `BACKUP.S1P`（Slot 4, Zero-FPU）：原厂只读加密/校准数据安全备份插件。
 
-### FLASH 无线上传页（`/flash`）
+### FLASH 机内直传实验版
+
+[下载与验卡](https://github.com/jasonyong-lab/lumix-s1-flash/releases/tag/v0.2.0-beta.3) · [使用、停止与验证](https://github.com/jasonyong-lab/lumix-s1-flash/blob/main/docs/flash-wifi-upload.md)
+
+03-Direct 复用 REMOTE 的外部热点模式。直传版只提供联网并上传闪光记录、状态和网络设置。开机默认关闭，不启动 HTTP 服务。需要用户先在本地验卡页同意并生成 `FLASH.UPL`。该文件含专用只写上传码，须妥善保管，切勿随卡、随包或提交到 Git。
+
+- 打开机内开关后，扫描启动卡根目录中已有及新导出的 FLASH 0.2.0 / Core 2.5 记录。按名称、文件类型和大小过滤，二次读取一致并通过 SFT 校验后，调用机内 curl 通过 HTTPS 发送原始字节。只允许固定项目地址，关闭开关停止后续请求。卡上原件保留。
+- 构建直传专用组件可在仓库根目录运行 `python -B -c "from tools import build_lutista as b; b.build_flash_direct(b.ROOT/'out/flash-direct')"`。环境变量须未设置或与默认项目地址相同。产物只有一对 REMOTE 和 ELF，需与 FLASH 项目的相同版本配套。不要与网页组件混用。切换版本必须完全关机。
+- [ISRG Root X1](https://letsencrypt.org/certificates/) 随直传 ELF 编入，构建时核对 DER 摘要。TLS 证书及域名校验始终开启。需要相机支持 DNS、正确的系统时间、可用的外网及带 TLS 1.2 的 curl。ARM 仿真和测试服务器无法代替真机验收。
+
+### FLASH 网页备选版（`/flash`）
 
 `S1_WEB.ELF` 另内置一个独立、移动优先的离线页面：打开 `http://<相机IP>:8080/flash`（或 `/flash.html`，现有 PWA 顶栏也有 `FLASH` 入口）。它只读取启动卡根目录的 `FLxxxxxx.SFT` 普通文件，在浏览器内校验 SFT1 / CRC32 后，由用户勾选同意并点击上传，再把原始字节经 HTTPS 发往采集服务器。页面不删除卡上记录、不读取照片，也不会自动上传。
 
-- 构建时可设 `S1_FLASH_COLLECTOR_URL=https://collect.example.org` 作为默认服务器；未设置时页面默认留空，由用户在默认收起的「连接设置」中填写。上传码必填，只保存在当前标签页 `sessionStorage` 并绑定完整采集地址（包括路径前缀，切换后清除），仅以 `Authorization: Bearer` 发给匹配的 HTTPS 主机；页面不会持久化到 localStorage。只有点击同意并上传才发送，不自动上传/删除卡文件。
+- 公开网页默认填写 `https://xn--29s59y3n6a.site/flash`。设置 `S1_FLASH_COLLECTOR_URL` 可更换默认地址，显式空字符串则不预填。上传码必填，只保存在当前标签页 `sessionStorage` 并绑定完整地址，切换后清除。用户勾选并确认后才发送选中的 SFT。
 - 页面首次校验与发送前重读的文件摘要必须一致。收到 201 或 200 后，页面将回执 SHA-256 与实际发送的原始字节逐项比对。校验失败时请保留卡上原件。后端仅需现有写入接口，管理员通过 [私有导出工具](https://github.com/jasonyong-lab/lumix-s1-flash/tree/main/collector) 获取分析包。
-- 读取只接受根目录普通 `FLxxxxxx.SFT` 且目录大小 84–16468 B；SFT1 校验包含字段范围（flags ≤0xFF、options ≤0x0F）和 CRC32。所有相机/采集请求有超时，响应体流式限长，失败可重试且解除页面忙碌状态。`/flash` 响应带 `X-Frame-Options: DENY`、`frame-ancestors 'none'`、`Referrer-Policy: no-referrer`。上游相机网页仍是 HTTP：仅在可信局域网使用只写 token，安全边界/部署见仓库 `docs/flash-wifi-upload.md` 与 `collector/README.md`。
+- 读取只接受根目录普通 `FLxxxxxx.SFT` 且目录大小 84–16468 B；SFT1 校验包含字段范围（flags ≤0xFF、options ≤0x0F）和 CRC32。所有相机/采集请求有超时，响应体流式限长，失败可重试且解除页面忙碌状态。`/flash` 响应带 `X-Frame-Options: DENY`、`frame-ancestors 'none'`、`Referrer-Policy: no-referrer`。上游相机网页仍是 HTTP：仅在可信局域网使用只写 token，安全边界/部署见 [FLASH 项目文档](https://github.com/jasonyong-lab/lumix-s1-flash/blob/main/docs/flash-wifi-upload.md)。
 - 上传端点为 `<collectorBase>/api/flash/v1/sessions`，`Content-Type: application/vnd.s1.sft`，可选 `X-Flash-Meta`（base64url 编码的 JSON，`schema:1`；可含 `tester`、`light_model`、`trigger_model`、`light_power`、`iso`、`notes`，留空字段省略）。采集端需允许带 `Content-Type`、`Authorization`、`X-Flash-Meta` 的跨域 POST 预检。
 - 无第三方依赖的回归测试：`python3 -B tools/test_flash_uploader.py`。真机采集服务器与 `/flash` 的实机验收仍需单独完成。
 

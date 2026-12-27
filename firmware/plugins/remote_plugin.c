@@ -15,9 +15,9 @@
 #include <stdint.h>
 #include "s1_sdk_abi.h"
 #include "s1_fw_syms.h"
+#include "s1_web_pin.h"
 #include "s1_linux_bridge_abi.h"
 #include "s1_kstub_blob.h"
-#include "s1_web_pin.h"
 
 #define S1_SLRAM0_PA          0x80400000u
 #define S1_SLRAM1_PA          0x80700000u
@@ -454,6 +454,25 @@ static int ls_json_cb(const S1DirEntry *ent, void *ctx) {
     return 1;
 }
 
+#include "remote_flash.h"
+
+/* Never serve or create a direct credential via the general web bridge,
+ * including on a second card or after the HTTP server has already started. */
+static int reserved_upload_path(const char *path) {
+    const char *reserved = S1_FLASH_CONFIG;
+    for (const char *p = path; *p; ++p) {
+        unsigned i = 0;
+        while (reserved[i] && p[i]) {
+            char c = p[i];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+            if (c != reserved[i]) break;
+            ++i;
+        }
+        if (!reserved[i]) return 1;
+    }
+    return 0;
+}
+
 static void service_bridge_rpc(volatile S1BridgeCtrl *ctrl) {
     uint32_t data_cap = S1_BRIDGE_DATA_SIZE;
     volatile uint8_t *data_buf = active_data_buf(ctrl, &data_cap);
@@ -465,7 +484,11 @@ static void service_bridge_rpc(volatile S1BridgeCtrl *ctrl) {
     uint32_t out_len = 0u;
     uint8_t  do_prefetch = 0u;
 
-    if (cmd == S1_BR_CMD_PING) {
+    if (S1_FLASH_DIRECT) {
+        st = flash_rpc(ctrl, (volatile uint8_t *)(uintptr_t)S1_BRIDGE_DATA_PA, &out_len);
+    } else if (reserved_upload_path(path)) {
+        st = S1_BR_ERR_INVAL;
+    } else if (cmd == S1_BR_CMD_PING) {
         st = S1_BR_OK;
     } else if (cmd == S1_BR_CMD_LS) {
         rcache_close();
@@ -731,7 +754,7 @@ static void bridge_sched_tick(void *ctx) {
     (void)ctx;
     if (!g_bridge_active || !g_api) return;
     volatile S1BridgeCtrl *ctrl = (volatile S1BridgeCtrl *)(uintptr_t)S1_BRIDGE_CTRL_PA;
-    if (ctrl->magic != S1_BRIDGE_MAGIC) return;
+    if (ctrl->magic != S1_BRIDGE_MAGIC || ctrl->version != S1_BRIDGE_VERSION) return;
 
     /* Pick up fast_buf_pa once kworker allocates it in 0x82xxxxxx Normal RAM */
     if (ctrl->fast_buf_pa == 0u) {
@@ -750,7 +773,9 @@ static void bridge_sched_tick(void *ctx) {
             g_user_stopping = 0u;
             g_ap_on  = (wst == S1_WIFI_ST_AP_UP)  ? 1 : 0;
             g_sta_on = (wst == S1_WIFI_ST_STA_UP) ? 1 : 0;
-            if (g_api->ui_show_toast) {
+            if (S1_FLASH_DIRECT && g_api->ui_show_toast) {
+                g_api->ui_show_toast("已联网，检查闪光记录|Wi-Fi ready. Checking SFT", S1_UI_TOAST_OK);
+            } else if (g_api->ui_show_toast) {
                 char ip[24], msg[96];
                 copy_from_vol(ip, sizeof(ip), ctrl->ip_str);
                 TxtWriter tw = { msg, 0u, sizeof(msg) };
@@ -809,6 +834,13 @@ static void bridge_sched_tick(void *ctx) {
 static void remote_deinit_cb(void *ctx, uint32_t reason) {
     (void)ctx;
     (void)reason;
+    if (S1_FLASH_DIRECT && g_bridge_active) {
+        volatile S1BridgeCtrl *ctrl = (volatile S1BridgeCtrl *)(uintptr_t)S1_BRIDGE_CTRL_PA;
+        if (ctrl->magic == S1_BRIDGE_MAGIC && ctrl->version == S1_BRIDGE_VERSION) {
+            ctrl->rtos_ready = 0u;
+            ctrl->want_wifi = S1_WIFI_CMD_STOP;
+        }
+    }
     rcache_close();
     g_bridge_active = 0u;
     if (g_api && g_api->sched_del_timer && g_sched_id != S1_SCHED_INVALID_ID) {
@@ -834,6 +866,14 @@ static void remote_deinit_cb(void *ctx, uint32_t reason) {
 
 /* ---------- On-demand pure-RAM launcher for S1_WEB.ELF ---------- */
 static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
+    char cfg[16];
+    copy_str(cfg, sizeof(cfg), "A:\\" S1_FLASH_CONFIG);
+    cfg[0] = get_drive_char(api);
+    if (!api->fs_file_exists || ((api->fs_file_exists(cfg) != 0) != S1_FLASH_DIRECT)) {
+        g_launch_err = -6;
+        return -6;
+    }
+    if (S1_FLASH_DIRECT && wifi_cmd != S1_WIFI_CMD_START_STA) return -1;
     LinuxProbeState st;
     probe_linux_ro(&st);
     if (!st.mmu_ok || !st.bridge_mmu_ok || !st.banner_ok) {
@@ -846,14 +886,14 @@ static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
     uint8_t *io_buf = ensure_io_dma_buf(api, &io_cap, &is_uc);
 
     volatile S1BridgeCtrl *ctrl = (volatile S1BridgeCtrl *)(uintptr_t)S1_BRIDGE_CTRL_PA;
-    uint32_t stale_pid = 0u;
     if (ctrl->magic == S1_BRIDGE_MAGIC && ctrl->linux_ready && ctrl->linux_pid > 0u) {
-        if (ctrl->version == S1_BRIDGE_VERSION) {
-            g_bridge_active = 1u;
-            if (g_sched_id == S1_SCHED_INVALID_ID && api->abi_minor >= 3u && api->sched_add_timer) {
-                g_sched_id = api->sched_add_timer(1u, bridge_sched_tick, 0);
-            }
+        /* Only this plugin's own already-staged pair can be resumed. A PID
+         * left in RAM after suspend is insufficient evidence of identity. */
+        if (g_bridge_active && g_sched_id != S1_SCHED_INVALID_ID &&
+            ctrl->version == S1_BRIDGE_VERSION && ctrl->rtos_ready &&
+            ctrl->rtos_drive_char == (uint32_t)get_drive_char(api)) {
             sync_wifi_cfg_to_ctrl(ctrl);
+            ctrl->rtos_ready = 1u;
             g_user_stopping  = 0u;
             g_last_wifi_st   = S1_WIFI_ST_STARTING;
             ctrl->wifi_state = S1_WIFI_ST_STARTING;
@@ -861,8 +901,12 @@ static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
             g_launch_err = 0;
             return 0;
         }
-        /* Older S1_WEB.ELF survived dram_sleep suspend/resume: record its PID so new S1_WEB.ELF replaces it cleanly! */
-        stale_pid = ctrl->linux_pid;
+        g_launch_err = -7;
+        return -7;
+    }
+    if (g_bridge_active) {
+        g_launch_err = -7;
+        return -7;
     }
 
     uint32_t orig_insn = rd32_ro(S1_K_TIMER_SOFTIRQ_PA);
@@ -892,6 +936,10 @@ static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
     }
     const uint32_t total = S1_WEB_BYTES;
 
+    if (g_sched_id == S1_SCHED_INVALID_ID) {
+        g_sched_id = api->sched_add_timer(1u, bridge_sched_tick, 0);
+        if (g_sched_id == S1_SCHED_INVALID_ID) { g_launch_err = -1; return -1; }
+    }
     volatile S1ElfStageHdr *shdr = (volatile S1ElfStageHdr *)(uintptr_t)S1_ELF_STAGE_HDR_PA;
     uint32_t prev_hits = (shdr->magic == S1_ELF_STAGE_MAGIC) ? shdr->kworker_hits : 0u;
     uint32_t prev_fpa  = (shdr->magic == S1_ELF_STAGE_MAGIC) ? shdr->fast_buf_pa  : 0u;
@@ -911,7 +959,6 @@ static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
     ctrl->rtos_drive_char = (uint32_t)(uint8_t)get_drive_char(api);
     ctrl->rtos_plugins    = api->core_state ? api->core_state->plugins_loaded : 0u;
     ctrl->rtos_hooks      = api->core_state ? api->core_state->active_hooks : 0u;
-    ctrl->rtos_reserved   = stale_pid;
     ctrl->fast_buf_pa     = prev_fpa;
     ctrl->fast_buf_size   = prev_fsz;
     sync_wifi_cfg_to_ctrl(ctrl);
@@ -923,9 +970,6 @@ static int ensure_web_and_wifi(const S1SdkApi *api, uint32_t wifi_cmd) {
     ctrl->magic           = S1_BRIDGE_MAGIC;
 
     g_bridge_active = 1u;
-    if (g_sched_id == S1_SCHED_INVALID_ID && api->abi_minor >= 3u && api->sched_add_timer) {
-        g_sched_id = api->sched_add_timer(1u, bridge_sched_tick, 0);
-    }
 
     volatile uint8_t *cave = (volatile uint8_t *)(uintptr_t)S1_K_STUB_CAVE_PA;
     for (uint32_t i = 0u; i < (uint32_t)sizeof(k_s1_kstub_blob); ++i) cave[i] = k_s1_kstub_blob[i];
@@ -1015,6 +1059,8 @@ static void fmt_web_status(char *buf, uint32_t cap) {
         if (g_launch_err == -3) copy_str(buf, cap, "缺少 S1_WEB.ELF|Missing S1_WEB.ELF");
         else if (g_launch_err == -4) copy_str(buf, cap, "请核对配套 ELF|Check paired ELF");
         else if (g_launch_err == -5) copy_str(buf, cap, "读取 ELF 失败|ELF Read Err");
+        else if (g_launch_err == -6) copy_str(buf, cap, S1_FLASH_DIRECT ? "请配置 FLASH.UPL|Need FLASH.UPL" : "请移除 FLASH.UPL|Remove FLASH.UPL");
+        else if (g_launch_err == -7) copy_str(buf, cap, "请完全关机重启|Cold restart");
         else if (g_launch_err < 0) copy_str(buf, cap, "启动校验失败|Launch Err");
         else copy_str(buf, cap, "未启动|Stopped");
         return;
@@ -1022,6 +1068,14 @@ static void fmt_web_status(char *buf, uint32_t cap) {
     volatile S1BridgeCtrl *ctrl = (volatile S1BridgeCtrl *)(uintptr_t)S1_BRIDGE_CTRL_PA;
     TxtWriter tw = { buf, 0u, cap };
     if (ctrl->magic == S1_BRIDGE_MAGIC && ctrl->linux_ready) {
+        if (S1_FLASH_DIRECT) {
+            if (g_user_stopping) copy_str(buf, cap, "关闭中|Stopping");
+            else if (ctrl->wifi_state == S1_WIFI_ST_STA_UP) flash_status(buf, cap, ctrl);
+            else if (ctrl->wifi_state == S1_WIFI_ST_STARTING) copy_str(buf, cap, "连接中|Joining");
+            else if (ctrl->wifi_state == S1_WIFI_ST_ERR) copy_str(buf, cap, "检查蓝牙和热点|Check BT/Wi-Fi");
+            else copy_str(buf, cap, "已关闭|Off");
+            return;
+        }
         char ip[24]; copy_from_vol(ip, sizeof(ip), ctrl->ip_str);
         if (ctrl->wifi_state == S1_WIFI_ST_AP_UP) tw_puts(&tw, "AP ");
         else if (ctrl->wifi_state == S1_WIFI_ST_STA_UP) tw_puts(&tw, "5G ");
@@ -1072,7 +1126,7 @@ static int act_edit_field(void *ctx) {
 static void stop_wifi_now(void) {
     if (!g_api) return;
     volatile S1BridgeCtrl *ctrl = (volatile S1BridgeCtrl *)(uintptr_t)S1_BRIDGE_CTRL_PA;
-    if (g_bridge_active && ctrl->magic == S1_BRIDGE_MAGIC && ctrl->linux_ready) {
+    if (g_bridge_active && ctrl->magic == S1_BRIDGE_MAGIC && ctrl->version == S1_BRIDGE_VERSION) {
         g_user_stopping = 1u;
         ctrl->want_wifi = S1_WIFI_CMD_STOP;
         if (g_api->ui_show_toast) g_api->ui_show_toast("正在关闭 Wi-Fi...|Stopping Wi-Fi...", S1_UI_TOAST_INFO);
@@ -1158,6 +1212,15 @@ static const S1UiItem G_WIFI_CFG_ITEMS[8] = {
 };
 static const S1UiPage G_WIFI_CFG_PAGE = { "网络设置 (AP / 5G)|Wi-Fi Settings", G_WIFI_CFG_ITEMS, 8u };
 
+static const S1UiPage G_DIRECT_WIFI = { "设置外部 Wi-Fi|Wi-Fi Settings", G_WIFI_CFG_ITEMS + 4, 4u };
+static const S1UiItem G_DIRECT_ITEMS[] = {
+    { .type = S1_UI_TOGGLE, .label = "联网并上传闪光记录|Wi-Fi + SFT upload",
+      .u.toggle = { &g_sta_on, on_sta_toggle } },
+    { .type = S1_UI_INFO, .label = "上传状态|Upload status", .u.info = { 500u, fmt_web_status } },
+    { .type = S1_UI_SUBPAGE, .label = "外部 Wi-Fi 设置|Wi-Fi Settings",
+      .u.subpage = { &G_DIRECT_WIFI, fmt_sta_ssid } },
+};
+
 static const S1UiItem G_REMOTE_ITEMS[5] = {
     { .type = S1_UI_TOGGLE,  .label = "相机热点 (AP + Web)|Camera AP + Web",
       .u.toggle = { &g_ap_on, on_ap_toggle } },
@@ -1180,10 +1243,10 @@ static const S1UiItem G_REMOTE_FLOAT[2] = {
 
 static const S1UiPluginDesc G_REMOTE_DESC = {
     .tab_title        = "REMOTE",
-    .main_items       = G_REMOTE_ITEMS,
-    .main_count       = 5u,
-    .float_items      = G_REMOTE_FLOAT,
-    .float_count      = 2u,
+    .main_items       = S1_FLASH_DIRECT ? G_DIRECT_ITEMS : G_REMOTE_ITEMS,
+    .main_count       = S1_FLASH_DIRECT ? 3u : 5u,
+    .float_items      = S1_FLASH_DIRECT ? G_DIRECT_ITEMS : G_REMOTE_FLOAT,
+    .float_count      = S1_FLASH_DIRECT ? 1u : 2u,
     .default_hotkey   = S1_UI_HOTKEY_EXPOSE,
     .default_float_en = 0u,
 };
@@ -1198,6 +1261,7 @@ int plugin_init(const S1SdkApi *api) {
         !api->vfs_size64 || !api->sha256 || !api->ui_register_plugin ||
         !api->sched_add_timer || !api->sched_del_timer || !api->deinit_register)
         return -1;
+    if (S1_FLASH_DIRECT && (!api->fs_dir_list || !api->dcache_clean_inv)) return -1;
     if (api->deinit_register(remote_deinit_cb, 0) < 0) return -3;
     g_api = api;
     if (api->kv_open_self) {

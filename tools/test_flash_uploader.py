@@ -141,10 +141,13 @@ class BuildAndStaticTests(unittest.TestCase):
         self.assertIn("k_flash_html_gz", header)
         self.assertEqual(gzip.decompress(extract_c_array(header, "k_index_html_gz")), INDEX_HTML.read_text(encoding="utf-8").encode("utf-8"))
         built = gzip.decompress(extract_c_array(header, "k_flash_html_gz"))
-        expected = FLASH_HTML.read_text(encoding="utf-8").encode("utf-8").replace(b'"__S1_FLASH_COLLECTOR__"', b'""')
+        expected = FLASH_HTML.read_text(encoding="utf-8").encode("utf-8").replace(
+            b'"__S1_FLASH_COLLECTOR__"', b'"https://xn--29s59y3n6a.site/flash"')
         self.assertEqual(built, expected)
         self.assertNotIn(b"__S1_FLASH_COLLECTOR__", built)
-        self.assertIn(b'var BUILD_COLLECTOR = "";', built)
+        self.assertIn(b'var BUILD_COLLECTOR = "https://xn--29s59y3n6a.site/flash";', built)
+        _, empty = self.build_with_collector("")
+        self.assertIn(b'var BUILD_COLLECTOR = "";', gzip.decompress(extract_c_array(empty, "k_flash_html_gz")))
 
         source = WEB_C.read_text(encoding="utf-8")
         self.assertRegex(source, r'seq\(target,\s*"/flash"\)')

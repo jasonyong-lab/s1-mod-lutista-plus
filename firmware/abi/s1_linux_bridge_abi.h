@@ -23,7 +23,11 @@
 #define S1_ELF_STAGE_MAX_SIZE   0x00040000u
 
 #define S1_BRIDGE_MAGIC         0x52423153u /* "S1BR" */
-#define S1_BRIDGE_VERSION       17u
+#ifndef S1_FLASH_DIRECT
+#define S1_FLASH_DIRECT 0
+#endif
+/* A sleeping HTTP server must never be reused as a direct client. */
+#define S1_BRIDGE_VERSION       (S1_FLASH_DIRECT ? 0x464C0001u : 18u)
 #define S1_ELF_STAGE_MAGIC      0x4C453153u /* "S1EL" */
 
 #define S1_WEB_HTTP_PORT        8080u
@@ -55,6 +59,18 @@
 #define S1_BR_CMD_WIFI_SAVE    10u /* Persists ap/sta SSID & pass from ctrl into KV */
 #define S1_BR_CMD_UI_TEXT      11u /* Submits remote text input: arg0=ok(0/1), path=text */
 #define S1_BR_CMD_SET_RATING   12u /* In-place 1-byte XMP <xmp:Rating> update: arg0=0..5, path=file */
+
+/* Exclusive to the outbound-only pair. No general filesystem or UI RPCs. */
+#define S1_BR_CMD_FLASH_LIST   13u
+#define S1_BR_CMD_FLASH_READ   14u
+#define S1_BR_CMD_FLASH_KEY    15u
+#define S1_FLASH_LIMIT         16468u
+#define S1_FLASH_CFG_LIMIT     1152u
+#define S1_FLASH_BATCH         256u
+#define S1_FLASH_CONFIG        "FLASH.UPL"
+enum { S1_F_WAIT, S1_F_IDLE, S1_F_SENDING, S1_F_OK, S1_F_CONFIG, S1_F_DENIED,
+       S1_F_IO, S1_F_NETWORK, S1_F_TLS, S1_F_RECEIPT, S1_F_FULL, S1_F_CLIENT,
+       S1_F_INVALID, S1_F_LIMIT };
 
 /* RPC Status codes */
 #define S1_BR_OK                0
@@ -106,6 +122,8 @@ typedef struct S1BridgeCtrl {
     uint32_t data_len; /* bytes in active data buffer */
     uint32_t flags;
     char     path[128];
+    uint8_t  flash_digest[32];
+    uint32_t flash_skip;
 } S1BridgeCtrl;
 
 typedef struct S1ElfStageHdr {
