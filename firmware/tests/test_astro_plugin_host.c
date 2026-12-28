@@ -296,31 +296,64 @@ static void test_dual_frame_starfield_cal_and_track(void) {
     assert(fabs((double)s_sol.vy_0p1um_per_1000s - exp_vy) < fabs(exp_vy) * 0.015);
     assert(fabs((double)s_sol.vr_mdeg_per_1000s  - exp_vr) < fabs(exp_vr) * 0.05);
 
-    /* Simulate 60-second tracked long exposure! */
+    /* Verify symmetric pre-shift (-R -> +R): once TRACK is armed, BIS smoothly glides to (-x0, -y0, -r0)! */
     g_bis_dsp_mode = 3u;
-    g_now_ms = 50000u; g_bis_exp_flags = 1u; hook_bis_tick();
-    assert(s_tracking_this_exp == 1u && g_bis_dsp_mode == 1u && g_bis_last_x == 0);
+    g_bis_exp_flags = 0u;
+    g_now_ms = 30000u; hook_bis_tick(); /* Starts 400ms pre-shift glide from (0,0,0) -> (-R) */
+    assert(s_bis_owned == 1u && s_glide_active == 1u && g_bis_dsp_mode == 1u);
+    g_now_ms = 30200u; hook_bis_tick(); /* Halfway to -R */
+    assert(s_glide_active == 1u && g_bis_last_x > 2500 && g_bis_last_y > 1400);
+    g_now_ms = 30450u; hook_bis_tick(); /* Parked silently at (-x0, -y0, -r0) on R = 800 um circle! */
+    assert(s_glide_active == 0u && s_bis_owned == 1u);
+    int32_t pre_x = g_bis_last_x, pre_y = g_bis_last_y, pre_r = g_bis_last_r;
+    int64_t pre_r2 = (int64_t)pre_x * pre_x + (int64_t)pre_y * pre_y;
+    assert(pre_r2 >= 7990LL * 7990LL && pre_r2 <= 8001LL * 8001LL);
+    assert(pre_x > 0 && pre_y > 0 && pre_r < 0); /* Opposite sign of (vx<0, vy<0, vr>0)! */
 
-    /* At t = 60s: tx ~ -3493 (-349.3 um), ty ~ -1972 (-197.2 um), tr ~ +248 mdeg */
-    g_now_ms = 110000u; hook_bis_tick();
-    assert(g_bis_last_x < -3400 && g_bis_last_x > -3580);
-    assert(g_bis_last_y < -1920 && g_bis_last_y > -2030);
-    assert(g_bis_last_r > 230 && g_bis_last_r < 265);
+    /* Expected half-duration T_half ~ 800 um / 6.685 um/s ~ 119.7s -> full symmetric duration ~ 239s! */
+    uint32_t est_full_s = astro_est_max_sec();
+    assert(est_full_s >= 235u && est_full_s <= 245u);
+
+    /* Simulate tracked long exposure starting seamlessly from (-x0, -y0, -r0)! */
+    g_now_ms = 50000u; g_bis_exp_flags = 1u; hook_bis_tick();
+    assert(s_tracking_this_exp == 1u && g_bis_dsp_mode == 1u);
+    assert(g_bis_last_x == pre_x && g_bis_last_y == pre_y && g_bis_last_r == pre_r); /* Zero jump! */
+
+    /* At t = 120s (midpoint): glides right through optical center (0, 0, 0)! */
+    g_now_ms = 170000u; hook_bis_tick();
+    assert(abs(g_bis_last_x) < 100 && abs(g_bis_last_y) < 100 && abs(g_bis_last_r) < 15);
     assert(s_hit_limit == 0u);
 
-    /* At t = 200s: exceeds 800 um radius -> smoothly clamped to R=8000 (800 um)! */
-    g_now_ms = 250000u; hook_bis_tick();
+    /* At t = 230s: still tracking smoothly inside +R without hitting limit (nearly 2x old 120s limit)! */
+    g_now_ms = 280000u; hook_bis_tick();
+    assert(g_bis_last_x < -6000 && g_bis_last_y < -3400 && g_bis_last_r > 400);
+    assert(s_hit_limit == 0u);
+
+    /* At t = 300s: exceeds +800 um radius -> smoothly clamped to R=8000 (800 um)! */
+    g_now_ms = 350000u; hook_bis_tick();
     assert(s_hit_limit == 1u);
     int64_t r2 = (int64_t)g_bis_last_x * g_bis_last_x + (int64_t)g_bis_last_y * g_bis_last_y;
     assert(r2 <= 8001LL * 8001LL);
 
-    /* Exposure ends -> begins smooth 400ms silent return-to-center glide! */
+    /* Exposure ends while still in TRACK -> smoothly glides over 400ms back to -R for next shot! */
     g_bis_exp_flags = 0u; hook_bis_tick();
-    assert(s_tracking_this_exp == 0u && s_returning == 1u);
-    g_now_ms += 200u; hook_bis_tick(); /* Halfway glide */
-    assert(s_returning == 1u && abs(g_bis_last_x) < 4200);
+    assert(s_tracking_this_exp == 0u && s_glide_active == 1u && s_glide_release == 0u);
+    g_now_ms += 450u; hook_bis_tick();
+    assert(s_glide_active == 0u && g_bis_last_x == pre_x && g_bis_last_y == pre_y && g_bis_last_r == pre_r);
+
+    /* Switch mode to OFF -> smoothly glides over 400ms back to (0,0,0) and restores stock Mode 3! */
+    on_astro_mode_chg(ASTRO_MODE_OFF);
+    g_now_ms += 10u; hook_bis_tick();
+    assert(s_glide_active == 1u && s_glide_release == 1u);
+    g_now_ms += 200u; hook_bis_tick(); /* Halfway back to center */
+    assert(s_glide_active == 1u && abs(g_bis_last_x) < abs(pre_x));
     g_now_ms += 250u; hook_bis_tick(); /* Finished glide -> (0,0,0) and restores mode 3! */
-    assert(s_returning == 0u && g_bis_last_x == 0 && g_bis_last_y == 0 && g_bis_last_r == 0 && g_bis_dsp_mode == 3u);
+    assert(s_glide_active == 0u && s_bis_owned == 0u &&
+           g_bis_last_x == 0 && g_bis_last_y == 0 && g_bis_last_r == 0 && g_bis_dsp_mode == 3u);
+
+    /* Re-arm TRACK for overwrite guard test */
+    on_astro_mode_chg(ASTRO_MODE_TRACK);
+    assert(s_astro_mode == ASTRO_MODE_TRACK);
 
     /* Test overwrite double-confirmation guard when valid calibration already exists! */
     on_astro_mode_chg(ASTRO_MODE_AUTO_CAL);
@@ -338,7 +371,7 @@ static void test_dual_frame_starfield_cal_and_track(void) {
     (void)s1_key_init();
     (void)s1_ui_init();
     s1_kv_set_loading_owner("ASTRO.S1P");
-    s1_ui_set_loading_owner(3, "ASTRO.S1P");
+    s1_ui_set_loading_owner(5, "ASTRO.S1P");
     assert(plugin_init(&api) == 0);
     s1_kv_set_loading_owner(0);
     assert(s_astro_mode == ASTRO_MODE_OFF && s_cal_state == CAL_READY && s_sol.valid == 1);
@@ -346,7 +379,7 @@ static void test_dual_frame_starfield_cal_and_track(void) {
 
     free(f1);
     free(f2);
-    printf("[PASS] test_dual_frame_starfield_cal_and_track (incl. KV persist, overwrite guard & smooth return)\n");
+    printf("[PASS] test_dual_frame_starfield_cal_and_track (incl. symmetric -R->+R pre-shift, KV persist & smooth glide)\n");
 }
 
 int main(void) {

@@ -39,7 +39,7 @@ static const int32_t k_travel_0p1um[ASTRO_TRAVEL_COUNT] = { 5000, 8000, 10000, 1
 #define ASTRO_MAX_ROLL_MDEG  1500 /* Hard safety clamp for tracking: +/-1.500 deg (within 1.71 deg HW limit) */
 #define ASTRO_KV_MAGIC       0x31545341u /* "AST1" */
 #define ASTRO_OVERWRITE_MS   8000u
-#define ASTRO_RETURN_MS      400u /* Smooth silent glide back to (0,0,0) after exposure */
+#define ASTRO_GLIDE_MS       400u /* Smooth silent glide to/from symmetric pre-shift (-R) and center */
 
 typedef struct {
     uint32_t      magic;
@@ -100,15 +100,23 @@ static S1PhotoHandle     s_photo_h          = S1_PHOTO_INVALID_HANDLE;
 static uint8_t           s_cal_ow_armed     = 0u;
 static uint32_t          s_cal_ow_t0_ms     = 0u;
 
-/* Smooth silent return-to-center glide state */
-static volatile uint8_t  s_returning        = 0u;
-static volatile uint32_t s_ret_t0_ms        = 0u;
-static volatile int32_t  s_ret_x0           = 0;
-static volatile int32_t  s_ret_y0           = 0;
-static volatile int32_t  s_ret_r0           = 0;
+/* Unified smooth silent glide & symmetric pre-shift (-R -> +R) state */
+static volatile uint8_t  s_bis_owned        = 0u; /* 1 while ASTRO holds IBIS in Mode 1 */
+static volatile uint8_t  s_glide_active     = 0u;
+static volatile uint8_t  s_glide_release    = 0u; /* 1 = restore stock IBIS mode once glide hits (0,0,0) */
+static volatile uint32_t s_glide_t0_ms      = 0u;
+static volatile int32_t  s_glide_x0         = 0;
+static volatile int32_t  s_glide_y0         = 0;
+static volatile int32_t  s_glide_r0         = 0;
+static volatile int32_t  s_glide_x1         = 0;
+static volatile int32_t  s_glide_y1         = 0;
+static volatile int32_t  s_glide_r1         = 0;
 static volatile int32_t  s_cur_tx           = 0;
 static volatile int32_t  s_cur_ty           = 0;
 static volatile int32_t  s_cur_tr           = 0;
+static volatile int32_t  s_exp_x0           = 0;
+static volatile int32_t  s_exp_y0           = 0;
+static volatile int32_t  s_exp_r0           = 0;
 
 /* Exposure tracking telemetry (updated in BIS task) */
 static volatile uint32_t s_bis_ticks        = 0u;
@@ -243,6 +251,62 @@ static int32_t astro_max_travel_0p1um(void) {
     return k_travel_0p1um[idx];
 }
 
+/* Compute synchronized symmetric pre-shift start point (-R -> 0 -> +R) so all 3 axes cross
+ * optical center together and reach safe limits together, doubling usable exposure duration!
+ * Returns half-duration t_half_ms (full symmetric tracking duration = 2 * t_half_ms). */
+static uint32_t astro_compute_preshift(int32_t *out_x0, int32_t *out_y0, int32_t *out_r0) {
+    *out_x0 = 0; *out_y0 = 0; *out_r0 = 0;
+    if (!s_sol.valid) return 0u;
+
+    int32_t rmax = astro_max_travel_0p1um();
+    int64_t vx = (int64_t)s_sol.vx_0p1um_per_1000s;
+    int64_t vy = (int64_t)s_sol.vy_0p1um_per_1000s;
+    int64_t vr = (s_roll_comp_en && s_sol.roll_valid) ? (int64_t)s_sol.vr_mdeg_per_1000s : 0LL;
+
+    uint32_t spd_v = astro_isqrt64((uint64_t)(vx * vx + vy * vy));
+    int64_t abs_vr = (vr < 0) ? -vr : vr;
+    if (spd_v == 0u && abs_vr == 0) return 0u;
+
+    uint32_t t_half_ms = 600000u; /* Cap at 600s half (1200s full) */
+    if (spd_v > 0u) {
+        uint64_t t_xy = astro_udiv64((uint64_t)(uint32_t)rmax * 1000000ULL, (uint64_t)spd_v);
+        if (t_xy < (uint64_t)t_half_ms) t_half_ms = (uint32_t)t_xy;
+    }
+    if (abs_vr > 0) {
+        uint64_t t_r = astro_udiv64((uint64_t)ASTRO_MAX_ROLL_MDEG * 1000000ULL, (uint64_t)abs_vr);
+        if (t_r < (uint64_t)t_half_ms) t_half_ms = (uint32_t)t_r;
+    }
+
+    int32_t x0 = (int32_t)astro_sdiv64(-vx * (int64_t)t_half_ms, 1000000LL);
+    int32_t y0 = (int32_t)astro_sdiv64(-vy * (int64_t)t_half_ms, 1000000LL);
+    int32_t r0 = (int32_t)astro_sdiv64(-vr * (int64_t)t_half_ms, 1000000LL);
+
+    int64_t r2 = (int64_t)x0 * (int64_t)x0 + (int64_t)y0 * (int64_t)y0;
+    int64_t m2 = (int64_t)rmax * (int64_t)rmax;
+    if (r2 > m2) {
+        uint32_t r = astro_isqrt64((uint64_t)r2);
+        if (r > 0u) {
+            x0 = (int32_t)astro_sdiv64((int64_t)x0 * (int64_t)rmax, (int64_t)r);
+            y0 = (int32_t)astro_sdiv64((int64_t)y0 * (int64_t)rmax, (int64_t)r);
+        }
+    }
+    if (r0 >  ASTRO_MAX_ROLL_MDEG) r0 =  ASTRO_MAX_ROLL_MDEG;
+    if (r0 < -ASTRO_MAX_ROLL_MDEG) r0 = -ASTRO_MAX_ROLL_MDEG;
+
+    *out_x0 = x0;
+    *out_y0 = y0;
+    *out_r0 = r0;
+    return t_half_ms;
+}
+
+static uint32_t astro_est_max_sec(void) {
+    int32_t x0, y0, r0;
+    uint32_t t_half_ms = astro_compute_preshift(&x0, &y0, &r0);
+    if (t_half_ms == 0u) return 999u;
+    uint32_t full_s = (t_half_ms * 2u) / 1000u;
+    return (full_s > 999u) ? 999u : full_s;
+}
+
 static void astro_sync_photo_active(void) {
     if (!s_astro_api || !s_astro_api->photo_set_active || s_photo_h == S1_PHOTO_INVALID_HANDLE)
         return;
@@ -271,34 +335,29 @@ static int astro_verify_fingerprints(void) {
 }
 
 static void astro_release_to_center_immediate(void) {
-    if (!s_tracking_this_exp && !s_returning) return;
+    if (!s_bis_owned && !s_tracking_this_exp && !s_glide_active) return;
     uint32_t dsp_ram = astro_rd_u32(S1_VA_BIS_DSP_RAM_PTR);
     if (dsp_ram != 0u) {
         astro_call_set_pos(0, 0, 0);
         astro_call_set_mode(s_saved_dsp_mode);
     }
+    s_bis_owned         = 0u;
     s_tracking_this_exp = 0u;
-    s_returning         = 0u;
+    s_glide_active      = 0u;
+    s_glide_release     = 0u;
     s_cur_tx = 0; s_cur_ty = 0; s_cur_tr = 0;
 }
 
-static void astro_begin_smooth_return(uint32_t now_ms) {
-    if (!s_tracking_this_exp) return;
-    s_tracking_this_exp = 0u;
-    if (s_cur_tx == 0 && s_cur_ty == 0 && s_cur_tr == 0) {
-        uint32_t dsp_ram = astro_rd_u32(S1_VA_BIS_DSP_RAM_PTR);
-        if (dsp_ram != 0u) {
-            astro_call_set_pos(0, 0, 0);
-            astro_call_set_mode(s_saved_dsp_mode);
-        }
-        s_returning = 0u;
-        return;
-    }
-    s_ret_x0    = s_cur_tx;
-    s_ret_y0    = s_cur_ty;
-    s_ret_r0    = s_cur_tr;
-    s_ret_t0_ms = now_ms;
-    s_returning = 1u;
+static void astro_start_glide(uint32_t now_ms, int32_t x1, int32_t y1, int32_t r1, uint8_t release_on_done) {
+    s_glide_x0      = s_cur_tx;
+    s_glide_y0      = s_cur_ty;
+    s_glide_r0      = s_cur_tr;
+    s_glide_x1      = x1;
+    s_glide_y1      = y1;
+    s_glide_r1      = r1;
+    s_glide_t0_ms   = now_ms;
+    s_glide_release = release_on_done;
+    s_glide_active  = 1u;
 }
 
 static void hook_bis_tick(void) {
@@ -310,73 +369,136 @@ static void hook_bis_tick(void) {
     uint32_t exp_active = (astro_rd_u16(S1_VA_BIS_EXP_FLAGS_U16) & 1u);
     uint32_t now_ms     = astro_now_ms();
     int32_t  mode       = s_astro_mode;
+    uint32_t dsp_ram    = astro_rd_u32(S1_VA_BIS_DSP_RAM_PTR);
 
-    /* Smooth silent return-to-center glide after exposure ends */
-    if (s_returning) {
-        uint32_t dsp_ram = astro_rd_u32(S1_VA_BIS_DSP_RAM_PTR);
-        uint32_t dt = (uint32_t)(now_ms - s_ret_t0_ms);
-        if (exp_active || dsp_ram == 0u || dt >= ASTRO_RETURN_MS) {
-            if (dsp_ram != 0u) {
-                astro_call_set_pos(0, 0, 0);
-                if (!exp_active) astro_call_set_mode(s_saved_dsp_mode);
-            }
-            s_returning = 0u;
-            s_cur_tx = 0; s_cur_ty = 0; s_cur_tr = 0;
-        } else {
-            uint32_t rem = ASTRO_RETURN_MS - dt;
-            int32_t gx = (int32_t)astro_sdiv64((int64_t)s_ret_x0 * (int64_t)rem, (int64_t)ASTRO_RETURN_MS);
-            int32_t gy = (int32_t)astro_sdiv64((int64_t)s_ret_y0 * (int64_t)rem, (int64_t)ASTRO_RETURN_MS);
-            int32_t gr = (int32_t)astro_sdiv64((int64_t)s_ret_r0 * (int64_t)rem, (int64_t)ASTRO_RETURN_MS);
-            astro_call_set_pos(gx, gy, gr);
-            s_cur_tx = gx; s_cur_ty = gy; s_cur_tr = gr;
-            return;
-        }
-    }
-
-    /* Always track exposure start/end timestamps cleanly (needed for exact Auto-Cal dt_ms!) */
+    /* Exposure rising edge (0 -> 1) */
     if (exp_active && !s_in_exp) {
-        s_in_exp    = 1u;
-        s_exp_t0_ms = now_ms;
+        s_in_exp       = 1u;
+        s_exp_t0_ms    = now_ms;
         s_exp_seq++;
-        s_hit_limit = 0u;
+        s_hit_limit    = 0u;
+        s_glide_active = 0u;
+        s_glide_release= 0u;
 
-        uint32_t dsp_ram = astro_rd_u32(S1_VA_BIS_DSP_RAM_PTR);
-        int want_track = (s_fp_ok && dsp_ram != 0u && mode == ASTRO_MODE_TRACK && s_sol.valid);
-        if (want_track) {
-            uint32_t cur_m = astro_rd_u32(dsp_ram + 0x30u);
-            s_saved_dsp_mode    = (cur_m <= 3u) ? cur_m : 3u;
+        if (s_fp_ok && dsp_ram != 0u && mode == ASTRO_MODE_TRACK && s_sol.valid) {
+            if (!s_bis_owned) {
+                uint32_t cur_m = astro_rd_u32(dsp_ram + 0x30u);
+                s_saved_dsp_mode = (cur_m <= 3u) ? cur_m : 3u;
+                s_bis_owned      = 1u;
+                s_cur_tx = 0; s_cur_ty = 0; s_cur_tr = 0;
+            }
+            /* Latch exact current position (normally parked at -R) -> zero step jump at shutter open! */
+            s_exp_x0 = s_cur_tx;
+            s_exp_y0 = s_cur_ty;
+            s_exp_r0 = s_cur_tr;
             s_tracking_this_exp = 1u;
             s_track_cnt++;
-            astro_call_set_pos(0, 0, 0);
+            astro_call_set_pos(s_exp_x0, s_exp_y0, s_exp_r0);
             astro_call_set_mode(1u);
         } else if (s_fp_ok && dsp_ram != 0u && mode == ASTRO_MODE_AUTO_CAL) {
-            /* During Auto-Cal calibration shots, lock sensor still at (0,0,0) in Mode 1 so
-             * handheld IBIS jitter never corrupts the star displacement measurement! */
-            uint32_t cur_m = astro_rd_u32(dsp_ram + 0x30u);
-            s_saved_dsp_mode    = (cur_m <= 3u) ? cur_m : 3u;
+            /* Lock sensor still at (0,0,0) during Auto-Cal shots so handheld IBIS never corrupts measurement */
+            if (!s_bis_owned) {
+                uint32_t cur_m = astro_rd_u32(dsp_ram + 0x30u);
+                s_saved_dsp_mode = (cur_m <= 3u) ? cur_m : 3u;
+                s_bis_owned      = 1u;
+            }
+            s_cur_tx = 0; s_cur_ty = 0; s_cur_tr = 0;
             s_tracking_this_exp = 1u;
             astro_call_set_pos(0, 0, 0);
             astro_call_set_mode(1u);
         }
     } else if (!exp_active && s_in_exp) {
-        /* Exposure finished: record exact shutter midpoint timestamp & smoothly glide back to center! */
+        /* Exposure falling edge (1 -> 0): record exact shutter midpoint */
         uint32_t dur = (uint32_t)(now_ms - s_exp_t0_ms);
-        s_last_exp_mid_ms = s_exp_t0_ms + (dur / 2u);
-        s_in_exp = 0u;
-        astro_begin_smooth_return(now_ms);
+        s_last_exp_mid_ms   = s_exp_t0_ms + (dur / 2u);
+        s_in_exp            = 0u;
+        s_tracking_this_exp = 0u;
+    }
+
+    /* Idle (non-exposure) servo management: pre-shift park (-R) when TRACK armed, else smooth return to (0,0,0) */
+    if (!exp_active) {
+        if (!s_fp_ok || dsp_ram == 0u) {
+            s_bis_owned = 0u; s_glide_active = 0u; s_glide_release = 0u;
+            s_cur_tx = 0; s_cur_ty = 0; s_cur_tr = 0;
+            return;
+        }
+
+        int want_preshift = (mode == ASTRO_MODE_TRACK && s_sol.valid) ? 1 : 0;
+        if (want_preshift) {
+            int32_t px = 0, py = 0, pr = 0;
+            (void)astro_compute_preshift(&px, &py, &pr);
+
+            if (!s_bis_owned) {
+                uint32_t cur_m = astro_rd_u32(dsp_ram + 0x30u);
+                s_saved_dsp_mode = (cur_m <= 3u) ? cur_m : 3u;
+                s_bis_owned      = 1u;
+                s_cur_tx = 0; s_cur_ty = 0; s_cur_tr = 0;
+                astro_call_set_pos(0, 0, 0);
+                astro_call_set_mode(1u);
+                if (px != 0 || py != 0 || pr != 0)
+                    astro_start_glide(now_ms, px, py, pr, 0u);
+            } else if (!s_glide_active) {
+                if (s_cur_tx != px || s_cur_ty != py || s_cur_tr != pr)
+                    astro_start_glide(now_ms, px, py, pr, 0u);
+            } else if (s_glide_release || s_glide_x1 != px || s_glide_y1 != py || s_glide_r1 != pr) {
+                astro_start_glide(now_ms, px, py, pr, 0u);
+            }
+        } else if (s_bis_owned) {
+            if (!s_glide_active || !s_glide_release) {
+                if (s_cur_tx == 0 && s_cur_ty == 0 && s_cur_tr == 0) {
+                    astro_call_set_pos(0, 0, 0);
+                    astro_call_set_mode(s_saved_dsp_mode);
+                    s_bis_owned     = 0u;
+                    s_glide_active  = 0u;
+                    s_glide_release = 0u;
+                    return;
+                }
+                astro_start_glide(now_ms, 0, 0, 0, 1u);
+            }
+        } else {
+            return;
+        }
+
+        if (s_glide_active) {
+            uint32_t dt = (uint32_t)(now_ms - s_glide_t0_ms);
+            if (dt >= ASTRO_GLIDE_MS) {
+                int32_t fx = s_glide_x1, fy = s_glide_y1, fr = s_glide_r1;
+                uint8_t rel = s_glide_release;
+                s_glide_active  = 0u;
+                s_glide_release = 0u;
+                s_cur_tx = fx; s_cur_ty = fy; s_cur_tr = fr;
+                astro_call_set_pos(fx, fy, fr);
+                if (rel) {
+                    astro_call_set_mode(s_saved_dsp_mode);
+                    s_bis_owned = 0u;
+                } else if (astro_rd_u32(dsp_ram + 0x30u) != 1u) {
+                    astro_call_set_mode(1u);
+                }
+            } else {
+                int32_t gx = s_glide_x0 + (int32_t)astro_sdiv64((int64_t)(s_glide_x1 - s_glide_x0) * (int64_t)dt, (int64_t)ASTRO_GLIDE_MS);
+                int32_t gy = s_glide_y0 + (int32_t)astro_sdiv64((int64_t)(s_glide_y1 - s_glide_y0) * (int64_t)dt, (int64_t)ASTRO_GLIDE_MS);
+                int32_t gr = s_glide_r0 + (int32_t)astro_sdiv64((int64_t)(s_glide_r1 - s_glide_r0) * (int64_t)dt, (int64_t)ASTRO_GLIDE_MS);
+                s_cur_tx = gx; s_cur_ty = gy; s_cur_tr = gr;
+                astro_call_set_pos(gx, gy, gr);
+                if (astro_rd_u32(dsp_ram + 0x30u) != 1u)
+                    astro_call_set_mode(1u);
+            }
+        } else if (s_bis_owned) {
+            /* Quietly hold pre-shift position in Mode 1 */
+            astro_call_set_pos(s_cur_tx, s_cur_ty, s_cur_tr);
+            if (astro_rd_u32(dsp_ram + 0x30u) != 1u)
+                astro_call_set_mode(1u);
+        }
         return;
     }
 
-    if (!s_in_exp || !s_tracking_this_exp)
+    /* Active exposure tracking */
+    if (!s_in_exp || !s_tracking_this_exp || dsp_ram == 0u)
         return;
-
-    uint32_t dsp_ram = astro_rd_u32(S1_VA_BIS_DSP_RAM_PTR);
-    if (dsp_ram == 0u) return;
 
     uint32_t elapsed = (uint32_t)(now_ms - s_exp_t0_ms);
 
     if (mode == ASTRO_MODE_AUTO_CAL) {
-        /* Hold rock-steady at (0, 0, 0) during calibration exposures */
         astro_call_set_pos(0, 0, 0);
         if (astro_rd_u32(dsp_ram + 0x30u) != 1u)
             astro_call_set_mode(1u);
@@ -386,12 +508,12 @@ static void hook_bis_tick(void) {
     int32_t tx = 0, ty = 0, tr = 0;
 
     if (mode == ASTRO_MODE_TRACK && s_sol.valid) {
-        tx = (int32_t)astro_sdiv64((int64_t)s_sol.vx_0p1um_per_1000s * (int64_t)elapsed, 1000000LL);
-        ty = (int32_t)astro_sdiv64((int64_t)s_sol.vy_0p1um_per_1000s * (int64_t)elapsed, 1000000LL);
+        tx = s_exp_x0 + (int32_t)astro_sdiv64((int64_t)s_sol.vx_0p1um_per_1000s * (int64_t)elapsed, 1000000LL);
+        ty = s_exp_y0 + (int32_t)astro_sdiv64((int64_t)s_sol.vy_0p1um_per_1000s * (int64_t)elapsed, 1000000LL);
         if (s_roll_comp_en && s_sol.roll_valid)
-            tr = (int32_t)astro_sdiv64((int64_t)s_sol.vr_mdeg_per_1000s * (int64_t)elapsed, 1000000LL);
+            tr = s_exp_r0 + (int32_t)astro_sdiv64((int64_t)s_sol.vr_mdeg_per_1000s * (int64_t)elapsed, 1000000LL);
 
-        /* Strict circular safe travel clamp (freezes smoothly at boundary, never snaps!) */
+        /* Strict circular safe travel clamp (freezes smoothly at +R boundary, never snaps!) */
         int32_t rmax = astro_max_travel_0p1um();
         int64_t r2   = (int64_t)tx * (int64_t)tx + (int64_t)ty * (int64_t)ty;
         int64_t m2   = (int64_t)rmax * (int64_t)rmax;
@@ -406,7 +528,7 @@ static void hook_bis_tick(void) {
         if (tr >  ASTRO_MAX_ROLL_MDEG) { tr =  ASTRO_MAX_ROLL_MDEG; s_hit_limit = 1u; }
         if (tr < -ASTRO_MAX_ROLL_MDEG) { tr = -ASTRO_MAX_ROLL_MDEG; s_hit_limit = 1u; }
     } else {
-        astro_begin_smooth_return(now_ms);
+        s_tracking_this_exp = 0u;
         return;
     }
 
@@ -500,9 +622,7 @@ static void astro_on_photo_pass(void *ctx, S1PhotoPass *pass) {
         s_astro_mode = ASTRO_MODE_TRACK;
         s_prev_mode  = ASTRO_MODE_TRACK;
 
-        uint32_t rmax_um = (uint32_t)(astro_max_travel_0p1um() / 10);
-        uint32_t max_s = (s_sol.speed_0p01um_s > 0u) ? ((rmax_um * 100u) / s_sol.speed_0p01um_s) : 999u;
-        if (max_s > 999u) max_s = 999u;
+        uint32_t max_s = astro_est_max_sec();
 
         char msg[92];
         uint32_t p = 0u;
@@ -621,9 +741,7 @@ static void fmt_cal_result(char *buf, uint32_t cap) {
         astr_cat(buf, &p, cap, "未校准|Not Calibrated");
         return;
     }
-    uint32_t rmax_um = (uint32_t)(astro_max_travel_0p1um() / 10);
-    uint32_t max_s = (s_sol.speed_0p01um_s > 0u) ? ((rmax_um * 100u) / s_sol.speed_0p01um_s) : 999u;
-    if (max_s > 999u) max_s = 999u;
+    uint32_t max_s = astro_est_max_sec();
     astr_u32(buf, &p, cap, s_sol.inliers);
     astr_cat(buf, &p, cap, "星 ");
     astr_u32(buf, &p, cap, s_sol.speed_0p01um_s / 100u);
@@ -641,6 +759,13 @@ static void fmt_track_status(char *buf, uint32_t cap) {
     uint32_t dsp_ram = astro_rd_u32(S1_VA_BIS_DSP_RAM_PTR);
     uint32_t dm = dsp_ram ? astro_rd_u32(dsp_ram + 0x30u) : 9u;
     if (s_track_cnt == 0u) {
+        if (s_bis_owned && s_astro_mode == ASTRO_MODE_TRACK) {
+            astr_cat(buf, &p, cap, "PRE X:");
+            astr_s32(buf, &p, cap, s_cur_tx / 10);
+            astr_cat(buf, &p, cap, " Y:");
+            astr_s32(buf, &p, cap, s_cur_ty / 10);
+            return;
+        }
         astr_cat(buf, &p, cap, "T:");
         astr_u32(buf, &p, cap, s_bis_ticks % 10000u);
         astr_cat(buf, &p, cap, " M:");
@@ -737,10 +862,14 @@ static void astro_reset_state(void) {
     s_photo_h           = S1_PHOTO_INVALID_HANDLE;
     s_cal_ow_armed      = 0u;
     s_cal_ow_t0_ms      = 0u;
-    s_returning         = 0u;
-    s_ret_t0_ms         = 0u;
-    s_ret_x0 = 0; s_ret_y0 = 0; s_ret_r0 = 0;
+    s_bis_owned         = 0u;
+    s_glide_active      = 0u;
+    s_glide_release     = 0u;
+    s_glide_t0_ms       = 0u;
+    s_glide_x0 = 0; s_glide_y0 = 0; s_glide_r0 = 0;
+    s_glide_x1 = 0; s_glide_y1 = 0; s_glide_r1 = 0;
     s_cur_tx = 0; s_cur_ty = 0; s_cur_tr = 0;
+    s_exp_x0 = 0; s_exp_y0 = 0; s_exp_r0 = 0;
     s_bis_ticks         = 0u;
     s_in_exp            = 0u;
     s_tracking_this_exp = 0u;
