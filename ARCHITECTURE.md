@@ -1,10 +1,10 @@
 # Lutista+ 系统架构与底层技术全景文档
 
 > 适用目标：**Panasonic Lumix DC-S1（MC892 / V2.40）**  
-> SDK ABI 版本：**v2.3**（向下兼容已刷入机内 NAND 的 Stage-1 ABI 2.0 引导底座 `S1___V24.bin`，由 [lumix-s1-devkit](https://github.com/qh7574/lumix-s1-devkit) 构建）  
+> SDK ABI 版本：**v2.5**（向下兼容已刷入机内 NAND 的 Stage-1 ABI 2.0 引导底座 `S1___V24.bin`，由 [lumix-s1-devkit](https://github.com/qh7574/lumix-s1-devkit) 构建）  
 > 相关文档：[项目总览 (README.md)](README.md) · [实机部署与操作指南 (USER_GUIDE.md)](USER_GUIDE.md) · [工程维护与排障手册 (MAINTENANCE.md)](MAINTENANCE.md)
 
-本文档详述 `s1-mod-lutista+` 的分层架构、内存与 MMU 映射、核心运行时子系统（含 `s1_sched` 统一调度器与 EVF 60/120fps 渲染适配）、`LUT.S1P` 实时监看/直出烘焙管线、`UNLOCK.S1P` 视频解锁与 DC-S1 Linux `dfs`/`sdd.ko` 双核存储边界、电源热唤醒生命周期及双卡槽优先级规则，供后续开发者与维护者查阅。
+本文档详述 `s1-mod-lutista+` 的分层架构、内存与 MMU 映射、核心运行时子系统（含 `s1_sched` 统一调度器、v2.4 虚拟快门注入/Live View HUD 叠加层、v2.5 远程 UI 反射/文本输入拦截与 EVF 60/120fps 渲染适配）、`LUT.S1P`、`UNLOCK.S1P`、`TOOLS.S1P`、`REMOTE.S1P` + `S1_WEB.ELF` 纯内存 RTOS↔Linux 桥接架构、电源热唤醒生命周期及双卡槽优先级规则，供后续开发者与维护者查阅。
 
 ---
 
@@ -19,8 +19,10 @@ flowchart TD
     PLUGS["卡端插件生态 (.S1P)<br/>Arena 0x00E50000..0x00F50000 (16 × 64 KiB)"]
     LUT["LUT.S1P (Slot 0 @ 0x00E50000)<br/>AVIO 9³ 实时预览 + 3C SMP 17³/33³ JPEG 烘焙"]
     UNL["UNLOCK.S1P (Slot 1 @ 0x00E60000)<br/>视频录制不限时 / 规格解锁 + Slot 2 SD 总线修复"]
-    TLS["TOOLS.S1P (Slot 2 @ 0x00E70000)<br/>关机机械快门帘保护等实用工具合集"]
-    BAK["BACKUP.S1P (Slot 3 @ 0x00E80000)<br/>原厂只读加密/数据安全备份"]
+    TLS["TOOLS.S1P (Slot 2 @ 0x00E70000)<br/>关机机械快门帘保护 + MF 陷阱对焦"]
+    REM["REMOTE.S1P (Slot 3 @ 0x00E80000)<br/>纯内存 Linux 伴侣桥接 + S1_WEB.ELF"]
+    BAK["BACKUP.S1P (Slot 4 @ 0x00E90000)<br/>原厂只读加密/数据安全备份"]
+    SKN["UI_STOCK.S1P (Slot 6 @ 0x00EB0000, 可选)<br/>仿原厂 MC892 风格 UI 皮肤与 LUT 快捷条"]
     SLEEP["dram_sleep 电源卸载钩子<br/>0x00384BC4 (%4==0 BL 0x0038730C)"]
 
     NAND -->|"开机探测 A: -> B:<br/>CRC32 + SHA-256 双校验"| STAGE2
@@ -28,7 +30,9 @@ flowchart TD
     PLUGS --> LUT
     PLUGS --> UNL
     PLUGS --> TLS
+    PLUGS --> REM
     PLUGS --> BAK
+    PLUGS -.-> SKN
     STAGE2 -->|"关机/待机前 LIFO 执行 deinit<br/>并原子还原全部 Hook、清空 env->loaded"| SLEEP
     SLEEP -.->|"下次开机热唤醒重新探测加载<br/>拔卡自动回退纯原厂"| NAND
 ```
@@ -57,10 +61,10 @@ flowchart TD
 | `0x00DFA000..0x00DFBFFF` | 8 KiB | NAND Stage-1 | 最小卡引导器（只读红线保护） |
 | `0x00DFC000..0x00DFC3FF` | 1 KiB | Stage-1 Env/Lock/BootGuard | `S1BootstrapEnv` (`0x00DFC000`), Lock (`+0x100`), BootGuard (`+0x140`) |
 | `0x00DFC400..0x00DFFFFF` | 15 KiB | Stage-1 DMA 弹跳缓冲 | 64B 对齐，与 `VFS_READ64` 交互 |
-| `0x00E00000..0x00E3FFFF` | **256 KiB** | **Stage-2 Core (`S1_DK.BIN`)** | 当前约 43.9 KiB payload (`44,904 B`) + 62.3 KiB `.bss` (`63,752 B`) = 106.1 KiB（余量 ~150 KiB） |
+| `0x00E00000..0x00E3FFFF` | **256 KiB** | **Stage-2 Core (`S1_DK.BIN`)** | 当前约 45.9 KiB payload (`47,048 B`) + 62.4 KiB `.bss` (`63,848 B`) = 108.2 KiB（余量 ~148 KiB） |
 | `0x00E41000..0x00E41FFF` | 4 KiB | `S1CoreState` | 核心遥测、16 槽位状态与 1 KiB 环形日志 |
 | `0x00E42000..0x00E43FFF` | 8 KiB | Dynamic Trampoline Pool | 256 × 32 B 单调递增跳板池（永不复用，杜绝跨核 UAF） |
-| `0x00E50000..0x00F4FFFF` | **1,024 KiB** | **Plugin Arena (16 × 64 KiB)** | Slot 0 = `LUT.S1P` (`0x00E50000`)；Slot 1 = `UNLOCK.S1P` (`0x00E60000`)；Slot 2 = `TOOLS.S1P` (`0x00E70000`)；Slot 3 = `BACKUP.S1P` (`0x00E80000`) |
+| `0x00E50000..0x00F4FFFF` | **1,024 KiB** | **Plugin Arena (16 × 64 KiB)** | Slot 0 = `LUT.S1P` (`0x00E50000`)；Slot 1 = `UNLOCK.S1P` (`0x00E60000`)；Slot 2 = `TOOLS.S1P` (`0x00E70000`)；Slot 3 = `REMOTE.S1P` (`0x00E80000`)；Slot 4 = `BACKUP.S1P` (`0x00E90000`)；Slot 6 = `UI_STOCK.S1P` (`0x00EB0000`，可选皮肤，默认注释关闭) |
 | `0x00F50000..0x013CFFFF` | ~4.5 MiB | 原厂 `05_postboot1.bin` | OpenVG/EGL UI、FDL 字库、触摸映射（需检查 `*[0x00F50000] == "LOAD"`） |
 | `0x013F0000..0x018AFFFF` | ~4.75 MiB | 原厂 `07_postboot3.bin` | `.text/.rodata` 止于 `0x01890304`，其后原为 `.data` LMA |
 | `0x018B0000..0x01BBFFFF` | **3.06 MiB** | **`s1_heap` 回收大内存池** | `07_postboot3` `.data` 拷贝至 `0x049E2000` 后回收的连续 RW RAM（需校验 `*[0x049E200C] == 0x80801000`） |
@@ -113,7 +117,7 @@ flowchart TD
 
 ### 3.4 Cine Rail UI 管理器与 OpenVG 1.1 渲染器 (`s1_ui_mgr.c` + `s1_ui_render.c`)
 
-- **原生零改 NAND 入口**：挂钩原厂「设置 → 其他 → 在线使用手册」调用点 `0x005CAFD4`（`%4 == 0` `BL 0x006550C6`）。
+- **原生零改 NAND 入口与名称同步**：挂钩原厂「设置 → 其他 → 在线使用手册」调用点 `0x005CAFD4`（`%4 == 0` `BL 0x006550C6`），并利用 PB1 字符串查询函数（`0x01032B40` / `0x01032B0E`）原生支持 `< 0x0F000000` 静态指针的特性，零 Hook 直接在 `0x05B38800` 内存指针表中将 `0x084F` / `0x0850` 指向 `S1_DK.BIN` `.rodata` 的多语言 UTF-16LE 文案（`Lutista+ 设置` / `Lutista+ 設定` / `Lutista+ Settings`），切换语言自动同步。
 - **OpenVG 1.1 渲染安全四重门禁**：
   1. 挂钩 `05_postboot1.bin` 的两个 `eglSwapBuffers` 调用点（`0x00F6B2DC`, `0x00F72698`）及 `eglTerminate` / `eglDestroyContext`（维护 `egl_epoch` 防止休眠/切换显示后使用悬空 `VGPaint` 句柄）；
   2. 校验 `eglQueryAPI() == EGL_OPENVG_API`、`eglGetCurrentContext() != 0`、`eglGetCurrentSurface(EGL_DRAW) == surf`；
@@ -127,6 +131,9 @@ flowchart TD
 - **主菜单与双行浮窗统一导航模型**：
   - 主菜单顶部 Tab 栏与列表焦点分明（选中 Tab 实心电影橙；进入列表后当前 Tab 顶边橙线自然延伸至列表区）；方向波轮（控制拨盘 `b0 0x04000000 / 0x08000000`）在主菜单全态**恒等同于 `▲ / ▼` 上下按键**；
   - 双行浮窗采用完全一致的 `TAB`（第一行焦点）↔ `VAL`（第二行焦点）方向键模型，方向波轮**恒等同于 `◀ / ▶` 左右按键**，同时**前后波轮始终保持直达双轴操控**（前波轮切第一行项，后波轮直接调第二行值）。
+- **可插拔 UI 皮肤接口（Skin ABI v1, `firmware/abi/s1_ui_skin_abi.h`）**：
+  - 通过 `S1UiSkinSdk` 在 `S1SdkApi` 尾部追加 `ui_skin_host` 与 `ui_register_skin`（保持 `abi_major=2, abi_minor=5` 并经 `struct_size` 校验，100% 兼容既有 `.S1P` 插件）；
+  - Core 统一托管 OpenVG 18 项状态、FDL 字体、视口缩放、KV 持久化与文本输入，皮肤插件仅接收逻辑 `1024×682` 绘图原语与只读/受控主机回调；注册时强制校验 `owner_slot` 与槽位代码边界，`dram_sleep` 关机或渲染返回 0 时当帧无痕回退内置 Cine Rail 风格。
 
 ### 3.5 文件系统与大内存堆 (`s1_fs.c` + `s1_heap.c`)
 
@@ -142,7 +149,7 @@ flowchart TD
    - DC-S1 V2.40 每个 DAG Stage 步长为 **`0x110` (272 B)**（区别于 S5 的 `0xE0`）。
    - 为避免 CDU 就地改写主图 YUV 时与并行的 Resizer 产生读写竞态，为共享同一 `y_addr` 的 `Resizer(kind=1)` → `CDU(kind=4/5)` 注入依赖边；
    - **原子超节点归并**：保留 `0x0025DD4E`（`stage+0x04 == 2/3` 相邻触发）与 `0x0026785C`（`kind==1 && stage+0x40 != 0` 成对 Resizer）的相邻耦合块，以稳定 Kahn 拓扑排序确保 `dep_mask` 严格满足原厂单遍前向扫描不变式（`bit < i`），并仅重映射 `ctx->cfg` 的 `0x1D8..0x1F0`（绝不误改 `0x1F4` 位标志）。
-3. **CH1 160×120 EXIF 缩略图无锁快速跳过**：直接放行不抢锁，避免连拍时 CH0/CH1 锁抖动。
+3. **双通道 CDU 分流（主图 `s_lane_main` + 照片缩略图 `s_lane_tiny`）与视频上下文严格过滤**：`< 1024×1024` 照片 EXIF/回放网格缩略图（如 160×120 / 320×212 / 800×600）走独立 `s_lane_tiny` 通道与单核烘焙，绝不阻塞 CH0 主图连拍；同时通过 `caller_lr ∈ [0x013F0000, 0x01890300)`（`07_postboot3` `VclCduJpegControlEnc`）、RTOS 录像三字标志与回放态 `disp_mode == 2`（含 `0x004BC3A4` 入口锁存）彻底排除视频文件、单张大封面与网格缩略图。
 4. **公平 RTOS 让出票据锁 + 8 槽 LRU Exact-Once 规划器**：精确识别 Pass-1 全幅估测（`is_est=1, decimated=0`，Pass-2 跳重）、Pass-1 降采样估测（`decimated=1`）+ Pass-2 余量补全（`skip_step > 1`），保证每个像素在整张照片生命周期内**严格仅烘焙一次**。
 
 ### 3.7 统一 `uiTSK` 调度器与 LIFO 卸载注册表 (`s1_sched.c`, ABI v2.3)
@@ -197,7 +204,53 @@ flowchart TD
 
 ---
 
-## 6. 双卡槽加载优先级规则 (`A:` CFexpress vs `B:` SD)
+## 6. `TOOLS.S1P` 架构：关机快门帘保护 & MF 陷阱对焦 (`ABI v2.4`)
+
+`TOOLS.S1P` 运行于 Slot 2 (`0x00E70000`)，全程 **Zero-FPU (`-mfloat-abi=soft`)**，总占用 `15.5 KiB`（`15,500 B` 打包体积，`.bss` `416 B`）。
+
+### 6.1 核心 v2.4 支撑接口 (`S1SdkApi` v2.4)
+- **虚拟快门注入与物理按键隔离 (`s1_key.c`)**：`key_set_virtual(S1_KEY_ID_SHUTTER_FULL, pressed)` 通过原厂 `uiTSK` 键注入入口 `0x00404470`（`0=PRESS, 2=REL`）释放/抬起虚拟全按快门；`key_is_phys_held()` 读取未被虚拟注入污染的硬件原始键态，确保物理全按快门随时零延迟接管。
+- **零 FPU Live View HUD 叠加层 (`s1_ui_mgr.c` + `s1_ui_render.c`)**：插件通过 `ui_register_lv_hud()` 注册纯整数 `S1UiLvHudBox` 回调（千分比框坐标、状态、清晰度/阈值/基线），由核心在 `eglSwapBuffers` 内以 OpenVG 1.1 绘制对焦跟随框与右侧自动防出界竖向清晰度表，自动适配 Rear LCD (`1024×682`)、EVF 60fps (`1600×1200`) 与 EVF 120fps (`1600×600` 预补偿)。
+
+### 6.2 MF 陷阱对焦管线 (`tools_trapfocus.h`)
+- **精准机身门禁与原厂对焦框追踪**：
+  - 有效 MF 模式：`*(u8*)(0x02906DC8 + 5) == 3`（融合机身拨杆、镜头 AF/MF 开关与无触点手动头）；
+  - 驱动转盘：`0x028E8FC8+0x30` 硬件位 + `0x02906DC8+9` 逻辑档位双校验，仅放行单拍 (`2/0`)、连拍 I (`0/1`)、连拍 II (`7/11`)；
+  - 对焦框实时坐标：`0x028FF950+0xEEA..+0xEF0`（MF 框 `cx,cy,w,h` @ `320×240`）配合 `0x02904D67 == 0` 居中标记，完整追踪触摸、摇杆移动、摇杆中键回中与波轮缩放。
+- **ISP `L4` 线性亮度采样与 Top-K 单调边缘陡峭度 (MTF) 引擎**：
+  - 从 Live View 主帧描述符 `0x03EB0FD0 + 0x188` 读取 ISP `L4` 流（`0x0056AB3A`：`64px/64B = 1 byte/px` 纯 8-bit 线性亮度，`432×288 S640`，结合 `0x02C3A134` 精确宽高；跳过 `fmt==0x2002` 硬件压缩面与非 3-in-4 打包的 `L5`）；
+  - 单点计算 3 行/列平滑后的单调单像素斜率 `tf_mono_edge(a,b,c) = min(|c-a|, max(|b-a|, |c-b|))`（单像素高感噪点归零、虚焦斜坡减半、合焦阶跃保留 100%），除以 `±3px` 局部反差跨度 `+ 18`，经 32 档直方图（64 B 栈、O(1)）取最锐前 `12.5%`（`4~24` 点）求均值，消除纹理面积占比与对比度幅值偏置。
+- **防连发锁存、黑屏保活与 16 组自定义预设**：
+  - 独立 `single_latched` 标记在单拍击发瞬间置位，不受快门黑屏/自动回放切出取景态清除，仅在检测到真实松开半按后复位，配合 `220ms` 回归取景防抖门禁杜绝连发风暴；
+  - 返回取景后 1 秒内每 `120ms` 补刷 + 稳态 `400ms` 轻保活，防止原厂拍后 OSD 清屏导致跟随框消失；
+  - 16 组自定义灵敏度以单条 `264 B` KV Blob（`"tf_pr"`, magic `"TFP1"`）落盘 `S1_UD_A/B.BIN`，在主菜单全屏选择器与取景快速浮窗间无缝共享。
+
+---
+
+## 7. `REMOTE.S1P` + `S1_WEB.ELF` 架构：零改 NAND 纯内存 RTOS↔Linux 桥接 (`ABI v2.5`)
+
+为实现机内高速无线导片、相册缩略图、远程插件操控与星级写入，同时**严格不修改机内 NAND / `30_rootfs1.bin` / `31_rootfs2.bin`**，`REMOTE.S1P`（Slot 3 @ `0x00E80000`）采用纯 RAM 按需自举方案（开机阶段 100% 只读，不触碰 Linux 内存）。
+
+### 7.1 物理共享内存与零修改 Linux 内核自举 (`firmware/linux/s1_kstub.c`)
+- **RTOS 物理直映视角**：RTOS 将 `0x80000000..0x8FFFFFFF` 以 `L1 attr 0x00011C02`（Non-Cacheable）1:1 映射。
+- **已验证安全共享窗口 (`0x81060000..0x810F0FFF`, 580 KiB)**：位于 `slram1`（`0x80700000..0x810FFFFF`）尾部空洞，高于 `31_rootfs2.bin` SquashFS 实际末尾（`0x81052B68`）超过 `53 KiB`，低于 `slram1` 末端超过 `60 KiB`：
+  - `0x81060000`（4 KiB）：`S1BridgeCtrl` 控制与 RPC 邮箱；
+  - `0x81070000`（256 KiB）：回退 RPC 传输窗口；
+  - `0x810B0000`（4 KiB）+ `0x810B1000`（256 KiB）：`S1_WEB.ELF` 暂存区。
+- **单次自卸载自举桩 (`s1_kstub.bin`, `1,276 B`)**：写入 Linux 3.18.18 内核 `_etext` 永久零填充洞（`VA 0xC0498900`, `PA 0x82498900`，空洞 `1,776 B`），通过 SMP 缓存同步临时挂钩 `run_timer_softirq`（`0xC005BD20`）；首次软中断（~10 ms）立即恢复原指令并向 `system_wq` 投递 `kworker`，由内核线程完成：
+  1. 一次性通过 `alloc_pages_exact(0xC0084BE4)` 在 Linux Lowmem（`0x82000000..0x83FFFFFF`）分配持久化 **512 KiB** `pfn_valid == 1` 物理内存；
+  2. 将暂存的 `S1_WEB.ELF` 写入轮转路径 `/tmp/s1_web_0..7`（规避 `dram_sleep` 跨开关机热升级时的 `-ETXTBSY`），`msleep(100)` 等待 `delayed_fput` 后通过 `call_usermodehelper` 拉起守护进程。
+
+### 7.2 7.7 MB/s 高速传输管线 (`S1_WEB.ELF` + `REMOTE.S1P`)
+- **破除 Strongly-Ordered 瓶颈**：Linux `phys_mem_access_prot`（`0xC0016C60`）对非 `pfn_valid` 地址（如 `0x81070000`）强制 `AttrIndx=0`（Strongly-Ordered，单字吞吐约 2 MB/s）；通过 `alloc_pages_exact` 分配 `pfn_valid == 1` 内存后，`/dev/mem O_SYNC` 映射为 `AttrIndx=1`（Normal Non-Cacheable），配合 **32 字节 ARM `ldmia/stmia` 突发拷贝**、**RTOS 512 KiB `s1_heap` DMA 缓存** 与 **先唤醒 Linux 再后台并行预读下一块 512 KiB** 流水线，实测 5G STA 下载大体积 MOV/RAW 稳定 **~7.7 MB/s**（打满 MT6630 5G 纯 Wi-Fi 7.72 MB/s 物理上限；2.4G AP 实测 **3.42 MB/s**）。
+
+### 7.3 核心 v2.5 远程 UI 反射、文本输入拦截与 XMP 原地打星
+- **全插件零侵入同步**：`S1SdkApi` v2.5 新增 `ui_export_tree_json`、`ui_remote_invoke`、`ui_remote_text_query`、`ui_remote_text_submit`。网页触发任何调用 `ui_open_text_input()` 的插件动作时，`s1_ui_mgr.c` 自动拦截并把提示元信息返回给网页弹窗（不弹相机键盘、取景态可用、支持两步连续输入）。
+- **流式零压缩打包与原地 1 字节打星**：`POST /api/zip` 以 ZIP `STORE` 模式 + Data Descriptor + `Transfer-Encoding: chunked` 边读卡边算 IEEE CRC32 输出，零额外内存占用；`GET /api/thumb` 在 128 KiB/512 KiB 读缓冲中做完整 JPEG 标记解析（跳过 `APPn` 段）并同步提取 `<xmp:Rating>` 经 `X-S1-Rating` 返回；`POST /api/rating` 通过 `OPEN_EXISTING + READ_WRITE (mode=2)` 原地仅覆写 `<xmp:Rating>X</xmp:Rating>` 的 1 个数字字节，严格不截断原文件。
+
+---
+
+## 8. 双卡槽加载优先级规则 (`A:` CFexpress vs `B:` SD)
 
 1. **程序与配置（`S1_DK.BIN`, `S1_PLUG.LST`, `*.S1P`, `S1_UD_A/B.BIN`）**：
    - Stage-1 固定按 **`A:` (Slot 1, CFexpress) 优先 → `B:` (Slot 2, SD) 备选** 的顺序寻找 `S1_DK.BIN`。

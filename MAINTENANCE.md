@@ -18,7 +18,7 @@
 ```bash
 # 在仓库根目录执行：
 
-# 1. 一键全量执行：x86 宿主单测 (Core + LUT + UNLOCK) -> ARM 交叉编译 -> 安全门禁审计 -> 导出 out/sd_card/
+# 1. 一键全量执行：x86 宿主单测 (Core + LUT + UNLOCK + TOOLS) -> ARM 交叉编译 -> 安全门禁审计 -> 导出 out/sd_card/
 python3 -B tools/build_lutista.py
 
 # 2. 单独检查编译产物各函数栈深 (.su，硬门禁 <= 1024 B)
@@ -73,7 +73,7 @@ S1_DEVKIT_ROOT=../S1 python3 -B tools/verify_lutista_qemu.py
 | `s1_core_main` | `0x00384BC4` | `%4==0` | `BL` | `03_program` | `BL 0x0038730C` (`power_off_dram_sleep` 关机前卸载钩子) | 是 |
 | `s1_key` | `0x00403C8C` | `%4==0` | `BL` | `03_program` | `BL 0x00403B6E` (`KEY_FILTER_A` 硬件按键主包过滤) | 是 |
 | `s1_key` | `0x004044F4` | `%4==0` | `BL` | `03_program` | `BL 0x00403B6E` (`KEY_FILTER_B` 脚本/注入按键包过滤) | 是 |
-| `s1_ui_mgr` | `0x005CAFD4` | `%4==0` | `BL` | `03_program` | `BL 0x006550C6` (设置 → 其他 → 在线使用手册入口) | 是 |
+| `s1_ui_mgr` | `0x005CAFD4` | `%4==0` | `BL` | `03_program` | `BL 0x006550C6` (设置 → 其他 → Lutista+ 设置/原在线使用手册入口) | 是 |
 | `s1_ui_mgr` | `0x005F1654` | `%4==0` | `BL` | `03_program` | `BL 0x005D5EA8` (`uiTSK` 触摸消息 `0x124410` 消费后劫持点，`0x0291C6E0`) | 是 |
 | `s1_ui_render` | `0x0038CA24` | `%4==0` | `INLINE` | `03_program` | `eglTerminate` (递增 `egl_epoch` 重置 GPU 句柄) | 是 |
 | `s1_ui_render` | `0x00F6B2DC` | `%4==0` | `BL` | `05_postboot1` | `BL 0x0038F5E2` (`eglSwapBuffers` 主绘制路径) | 是 |
@@ -86,9 +86,11 @@ S1_DEVKIT_ROOT=../S1 python3 -B tools/verify_lutista_qemu.py
 | `s1_photo` | `0x0025B178` | `%4==0` | `BL` | `03_program` | `BL 0x0025A8FE` (备 Still-DAG 构建器 2) | 是 |
 | `s1_photo` | `0x0025AB40` | `%4==0` | `INLINE` | `03_program` | 备 Still-DAG 构建器 3（调用点 `0x25B166` 为 `%4==2` 故挂入口） | 是 |
 | `s1_photo` | `0x0025A69C` | `%4==0` | `INLINE` | `03_program` | 备 Still-DAG 构建器 4（调用点 `0x25B17E` 为 `%4==2` 故挂入口） | 是 |
-| `s1_sched` | `0x002BD8AC` | `%4==0` | `BL` | `03_program` | `BL 0x00584530` (`UI_DisplayUpdate` 统一 `uiTSK` 调度器，承载 `LUT.S1P` 防抖与 `UNLOCK.S1P` 异步/懒刷新任务) | 是 |
+| `s1_sched` | `0x002BD8AC` | `%4==0` | `BL` | `03_program` | `BL 0x00584530` (`UI_DisplayUpdate` 统一 `uiTSK` 调度器，承载 `LUT.S1P` 防抖、`UNLOCK.S1P` 懒刷新与 `TOOLS.S1P` 16ms 陷阱对焦轮询) | 是 |
 | `LUT.S1P` | `0x004A4B24` | `%4==0` | `BL` | `03_program` | `BL 0x004A552E` (`is_vlog_style` 实时监看格调放行) | 是 |
 | `LUT.S1P` | `0x004A4C00` | `%4==0` | `BL` | `03_program` | `BL 0x004A4AD2` (`lv_lut_apply` AVIO 9³ 硬件 LUT 注入) | 是 |
+| `LUT.S1P` | `0x0056C558` | `%4==0` | `BL` | `03_program` | `BL 0x002BEBC0` (AVIO 3D-LUT 唯一硬件推送总闸，回放态拦截 `cfg[0]==1`) | 是 |
+| `LUT.S1P` | `0x004BC3A4` | `%4==0` | `BL` | `03_program` | `BL 0x0056596C` (紧邻 `set_disp_mode(2)` 前 6B，0ms 同步关断 AVIO LUT 并锁存回放入口) | 是 |
 | `UNLOCK.S1P` | `0x002B3004` | `%4==0` | `INLINE` | `03_program` | `slot_set_bus_mode` (`0x460CB570` 2×16b 序言，`dfs cmd 0x4E` 唯一总入口，仅作用于 Slot 2 SD) | 是 |
 | `TOOLS.S1P` | `0x004BCB20` | `%4==0` | `BL` | `03_program` | `BL 0x0055B24C`（关机 FSM State 4 常规关机路径，在 `dram_sleep` 前闭合机械快门帘） | 是 |
 | `TOOLS.S1P` | `0x004BCF50` | `%4==0` | `BL` | `03_program` | `BL 0x0056517E`（关机 FSM State 6 备路径，与 State 4 经 CAS 互斥防重入） | 是 |
@@ -111,9 +113,10 @@ S1_DEVKIT_ROOT=../S1 python3 -B tools/verify_lutista_qemu.py
 | :---: | :--- | :--- |
 | `0` | `0x00E50000` | `LUT.S1P`（实时 3D-LUT 监看与直出烘焙） |
 | `1` | `0x00E60000` | `UNLOCK.S1P`（视频录制不限时与 Slot 2 SD 总线修复，Zero-FPU） |
-| `2` | `0x00E70000` | `TOOLS.S1P`（实用小工具合集：关机机械快门帘保护等，Zero-FPU） |
-| `3` | `0x00E80000` | `BACKUP.S1P`（只读加密区/数据备份，Zero-FPU） |
-| `4..15` | `0x00E90000..0x00F40000` | 空闲可用 |
+| `2` | `0x00E70000` | `TOOLS.S1P`（实用小工具合集：关机机械快门帘保护 + MF 陷阱对焦，Zero-FPU） |
+| `3` | `0x00E80000` | `REMOTE.S1P`（纯内存 Wi-Fi 伴侣、网页控制与高速相册传输，Zero-FPU） |
+| `4` | `0x00E90000` | `BACKUP.S1P`（只读加密区/数据备份，Zero-FPU） |
+| `5..15` | `0x00EA0000..0x00F40000` | 空闲可用 |
 
 ### 4.2 插件接入最小骨架
 
@@ -166,6 +169,9 @@ int plugin_init(const S1SdkApi *api) {
 | 取景器（EVF 60/120fps）下浮窗与主面板被压缩至左半屏 | 旧视口检测读取 PB1 副表 `0x04960CB0`（EVF 下残留 LCD `1024×682`），且 EVF 120fps（`mode 12`）为 `1600×600` 顶半带叠加硬件 `2×` 纵向拉伸（`phys_scale_y = 0.5f`） | 改读 PB1 主 OSD 描述符 `0x049363A0`（按 `EGLSurface` 精确匹配）+ `0x047952D4`；EVF 120fps 在 `load_base_path_matrix()` 注入零 FPU `Translate(0, surf_h/2) * Scale(1.0, 0.5)` 预补偿 |
 | `UNLOCK` 视频录制不限时在菜单内任何时候均报「录像中禁止修改」 | 早期空闲门禁读取了仅在 Live View 有效的 `0x029045B0`/`0x026D1894` 以及属于 PLL 时钟档位而非录像标志的 `0x026D9688` | 替换为三字双采样纯 RTOS 录像空闲门禁（`0x026D96BC` / `0x026D96C0` / `0x026DC700`），菜单/取景/回放/拍照/冷启均准确判为空闲 |
 | DC-S1 实机 `UNLOCK` 的 SD B: 卡槽始终显示「无卡」 | DC-S1 上 `*(0x026D176C) == 0` 将 `A:`/`B:` 双槽统一交由 Linux CPU3 `dfs` + `sdd.ko` 管理，RTOS 侧 `0x026E09CC` 恒为 `NULL`；且 `0x0048FF2A` 的 `0x1030` 返回 `ctx[0x3F4]` 错误计数而非 `ioctl 7` `card_type` | 改为在 `uiTSK` 通过 `dfs` IPC `0x0048F662` (`cmd 0x21`) + `0x0048FF2A` (`cmd 0x4D`) 懒轮询实时状态，并在 `0x002B3004` (`cmd 0x4E` 总入口) 安装 Slot-2 隔离 Inline Hook |
+| 陷阱对焦虚焦与合焦分数都在 `~860~900`、任何档位秒触发 | AVIO `P1`（`fmt==0x2002`）为 32×2 硬件压缩码流，ISP `L5`（`862×576 S1152`）为非 3-in-4 内部打包格式，逐字节梯度会把编码熵误判为极高锐度 | 严格过滤 `fmt==0x2002` 并跳过 `L5`，直接使用实机验证的 ISP `L4`（`0x03EB0FD0+0x188`, `432×288 S640` 纯 8-bit 线性亮度）+ Top-K 单调边缘陡峭度引擎 |
+| 陷阱对焦单拍模式半按持续连拍甚至偶发卡死 | 快门黑屏/自动回放短暂离开取景态时 `tf_disarm_to_off()` 清除了 `TF_FSM_LATCHED`，回归取景态而手指仍半按时立刻重入待命并连发虚拟快门 | 引入独立持久锁存位 `single_latched`（击发瞬间置位，跨黑屏保留，仅在检测到真实松开半按时清零）+ `220ms` 回归取景冷却保护 |
+| 陷阱对焦拍完回到取景后跟随框偶发消失，需按键/半按才恢复 | 原厂在拍后 `100~400ms` 完成 OSD 清绘，画面静止分数变化 `<3` 时未再调用 `ui_invalidate()` | 返回取景前 `1s` 内每 `120ms` 主动重绘 + 稳态 `400ms` 轻保活，彻底自愈 |
 
 ---
 
@@ -173,10 +179,10 @@ int plugin_init(const S1SdkApi *api) {
 
 ### 6.1 常规更新（无需重刷机内 NAND、无需抠电池）
 1. 拨动相机电源开关至 **OFF**（触发 `dram_sleep` 自动卸载，等待写卡灯熄灭）。
-2. 将 `out/sd_card/` 下的 `S1_DK.BIN`、`S1_PLUG.LST`、`LUT.S1P`、`UNLOCK.S1P`、`TOOLS.S1P`、`BACKUP.S1P` 拷贝至存储卡根目录。
+2. 将 `out/sd_card/` 下的 `S1_DK.BIN`、`S1_PLUG.LST`、`LUT.S1P`、`UNLOCK.S1P`、`TOOLS.S1P`、`REMOTE.S1P`、`BACKUP.S1P`、`S1_WEB.ELF` 拷贝至存储卡根目录。
 3. 在 Windows PowerShell 核对卡内文件 SHA-256 与 `out/sd_card/SHA256SUMS.txt` 完全一致：
    ```powershell
-   Get-FileHash F:\S1_DK.BIN,F:\S1_PLUG.LST,F:\LUT.S1P,F:\UNLOCK.S1P,F:\TOOLS.S1P,F:\BACKUP.S1P -Algorithm SHA256
+   Get-FileHash F:\S1_DK.BIN,F:\S1_PLUG.LST,F:\LUT.S1P,F:\UNLOCK.S1P,F:\TOOLS.S1P,F:\REMOTE.S1P,F:\BACKUP.S1P,F:\S1_WEB.ELF -Algorithm SHA256
    ```
 4. 插卡拨至 **ON**，Stage-1 自动完成双哈希校验并加载新版运行时。
 

@@ -16,6 +16,7 @@
 #include "s1_sdk_abi.h"
 #include "s1_fw_syms.h"
 #include "s1_hook.h"
+#include "s1_ui_skin.h"
 
 typedef struct {
     uint8_t        in_use;
@@ -158,7 +159,11 @@ static void sched_dispatch_tick(uint32_t now_ms) {
 }
 
 #ifndef S1_HOST_TEST
+extern void s1_ui_sync_stock_labels(void);
+
 static void hook_core_ui_heartbeat(void) {
+    /* Keep stock "Online Manual" -> "Lutista+ 设置" label synced before stock UI paints */
+    s1_ui_sync_stock_labels();
     /* Always paint stock UI / Float first (zero perceived UI lag!), then service scheduled work */
     if (s_next_ui_hb) s_next_ui_hb();
     if (s_sched_stopping) return;
@@ -303,6 +308,7 @@ int s1_deinit_register(s1_deinit_cb_fn cb, void *ctx) {
 }
 
 void s1_deinit_run_owner(int32_t owner_slot, uint32_t reason) {
+    ui_unregister_skin(owner_slot);
     for (int32_t i = (int32_t)S1_DEINIT_MAX_CBS - 1; i >= 0; --i) {
         s1_deinit_cb_fn cb = 0;
         void *ctx = 0;
@@ -320,6 +326,7 @@ void s1_deinit_run_owner(int32_t owner_slot, uint32_t reason) {
 }
 
 void s1_deinit_run_all(uint32_t reason) {
+    ui_skin_shutdown();
     for (int32_t i = (int32_t)S1_DEINIT_MAX_CBS - 1; i >= 0; --i) {
         s1_deinit_cb_fn cb = 0;
         void *ctx = 0;

@@ -467,11 +467,20 @@ static void test_v22_heap_style_and_text_input(void) {
     assert(s1_style_parse_tag("  v-log\r\n") == S1_STYLE_VLOG);
     assert(s1_style_parse_tag("CNED2") == S1_STYLE_CNED);
     assert(s1_style_parse_tag("2100HLG") == S1_STYLE_HLG);
+    assert(s1_style_parse_tag("L.CLAS N") == S1_STYLE_CLASN);
+    assert(s1_style_parse_tag("LCLASN") == S1_STYLE_CLASN);
+    assert(s1_style_parse_tag("L.ClassicNeo") == S1_STYLE_CLASN);
     assert(s1_style_parse_tag("UNKNOWN") == S1_STYLE_UNSET);
+    assert(s1_style_to_fw_raw(S1_STYLE_CLASN) == 0x17);
+    assert(s1_style_from_fw_raw(0x17u) == S1_STYLE_CLASN);
+    assert(strcmp(s1_style_label(S1_STYLE_709L), "Like709|Like709") == 0);
+    assert(strcmp(s1_style_label(S1_STYLE_HLG), "Like2100 HLG|Like2100 HLG") == 0);
+    assert(strcmp(s1_style_label(S1_STYLE_CLASN), "L.新经典|L.ClassicNeo") == 0);
+    assert(s1_style_apply_safe(S1_STYLE_CLASN) == 0 && s1_style_get_fw_raw() == 0x17u);
     assert(s1_style_apply_safe(S1_STYLE_VLOG) == 0);
-    assert(s1_style_get_fw_raw() == 0x0Au && s1_style_host_set_calls() == 1u);
+    assert(s1_style_get_fw_raw() == 0x0Au && s1_style_host_set_calls() == 2u);
     /* Redundant apply is a no-op */
-    assert(s1_style_apply_safe(S1_STYLE_VLOG) == 0 && s1_style_host_set_calls() == 1u);
+    assert(s1_style_apply_safe(S1_STYLE_VLOG) == 0 && s1_style_host_set_calls() == 2u);
     /* Revert to STD */
     assert(s1_style_apply_safe(S1_STYLE_STD) == 0 && s1_style_get_fw_raw() == 0x00u);
 
@@ -532,6 +541,28 @@ static void test_toast_wrap_and_touch_ui(void) {
     assert(s1_ui_wrap_two_lines(long_en, 33u, 755, l1, sizeof(l1), l2, sizeof(l2)) == 2);
     assert(strcmp(l1, "Current LUT has no fast cache yet") == 0);
     assert(strlen(l2) > 10u);
+
+    /* Explicit 2-line notice + lowest-priority toast suppression */
+    assert(s1_ui_wrap_two_lines("仅支持照片直出\n视频为仅预览", 33u, 755, l1, sizeof(l1), l2, sizeof(l2)) == 2);
+    assert(strcmp(l1, "仅支持照片直出") == 0 && strcmp(l2, "视频为仅预览") == 0);
+    {
+        uint8_t tk = 0xFFu;
+        s1_ui_show_toast("HIGH", S1_UI_TOAST_WARN);
+        s1_ui_show_toast("LOW", (uint8_t)(S1_UI_TOAST_INFO | S1_UI_TOAST_FLAG_LOW_PRI));
+        assert(strcmp(s1_ui_get_toast(&tk), "HIGH") == 0 && tk == S1_UI_TOAST_WARN);
+    }
+    /* Stock OSD "Online Manual" (0x084F/0x0850) label override (SC / TC / EN) */
+    {
+        extern void s1_ui_host_sync_stock_labels(uint8_t lang, uintptr_t *t, uintptr_t *d);
+        uintptr_t et = 0x0F7F4480u, ed = 0x0F7F448Eu;
+        s1_ui_host_sync_stock_labels(S1_OSD_LANG_ZH_SC, &et, &ed);
+        const uint16_t *t_sc = (const uint16_t *)et;
+        assert(t_sc[0] == 'L' && t_sc[8] == ' ' && t_sc[9] == 0x8BBEu && t_sc[10] == 0x7F6Eu && t_sc[11] == 0u);
+        et = 0x0F530D14u; ed = 0x0F530D30u;
+        s1_ui_host_sync_stock_labels(1u, &et, &ed);
+        const uint16_t *t_en = (const uint16_t *)et;
+        assert(t_en[0] == 'L' && t_en[9] == 'S' && t_en[16] == 's' && t_en[17] == 0u);
+    }
 
     /* 2. Main Menu Touch Support + 100% Zero-Passthrough */
     mock_fs_reset();
@@ -892,6 +923,135 @@ static void test_nested_subpage_persist(void) {
     printf("[PASS] test_nested_subpage_persist\n");
 }
 
+static void mock_lv_hud_cb(S1UiLvHudBox *out, void *ctx) {
+    int *vis = (int *)ctx;
+    out->visible = (uint8_t)(*vis ? 1u : 0u);
+    out->state = S1_LV_HUD_ST_ARMED;
+    out->show_meter = 1u;
+    out->x1_permille = 400; out->y1_permille = 400;
+    out->x2_permille = 600; out->y2_permille = 600;
+    out->score_permille = 520u; out->thresh_permille = 430u;
+}
+
+static void test_v24_virtual_shutter_and_lv_hud(void) {
+    assert(s1_key_init() == 0);
+    assert(s1_ui_init() == 0);
+
+    /* 1. Virtual SHUTTER_FULL rising/held/falling synthesis on HW stream */
+    uint32_t pkt[22];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0x00000100u; /* Physical SHUTTER_HALF held */
+    s1_key_process_packet(pkt, 10u, S1_KEY_SCOPE_LIVEVIEW);
+    assert(s1_key_is_phys_held(S1_KEY_ID_SHUTTER_HALF) == 1);
+    assert(s1_key_is_phys_held(S1_KEY_ID_SHUTTER_FULL) == 0);
+    assert((pkt[0] & 0x200u) == 0u && (pkt[1] & 0x200u) == 0u);
+
+    assert(s1_key_set_virtual(S1_KEY_ID_SHUTTER_FULL, 1) == 0);
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0x00000100u;
+    s1_key_process_packet(pkt, 20u, S1_KEY_SCOPE_LIVEVIEW);
+    /* Rising edge synthesized: held | trig set, raw physical full still 0 */
+    assert((pkt[0] & 0x200u) != 0u && (pkt[1] & 0x200u) != 0u && (pkt[3] & 0x200u) == 0u);
+    assert(s1_key_is_phys_held(S1_KEY_ID_SHUTTER_FULL) == 0);
+
+    /* Sustained hold packet: held stays 1, trig clears */
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0x00000100u;
+    s1_key_process_packet(pkt, 30u, S1_KEY_SCOPE_LIVEVIEW);
+    assert((pkt[0] & 0x200u) != 0u && (pkt[1] & 0x200u) == 0u);
+
+    /* Release virtual SHUTTER_FULL -> rel edge synthesized */
+    assert(s1_key_set_virtual(S1_KEY_ID_SHUTTER_FULL, 0) == 0);
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0x00000100u;
+    s1_key_process_packet(pkt, 40u, S1_KEY_SCOPE_LIVEVIEW);
+    assert((pkt[0] & 0x200u) == 0u && (pkt[3] & 0x200u) != 0u);
+
+    /* Physical SHUTTER_FULL always takes priority: releasing virtual while physical held MUST NOT clear physical! */
+    assert(s1_key_set_virtual(S1_KEY_ID_SHUTTER_FULL, 1) == 0);
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0x00000300u; /* Physical HALF + FULL */
+    s1_key_process_packet(pkt, 50u, S1_KEY_SCOPE_LIVEVIEW);
+    assert(s1_key_is_phys_held(S1_KEY_ID_SHUTTER_FULL) == 1);
+    assert(s1_key_set_virtual(S1_KEY_ID_SHUTTER_FULL, 0) == 0);
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0x00000300u;
+    s1_key_process_packet(pkt, 60u, S1_KEY_SCOPE_LIVEVIEW);
+    assert((pkt[0] & 0x200u) != 0u && (pkt[3] & 0x200u) == 0u);
+
+    /* 2. Live View HUD registration & query */
+    int vis = 1;
+    S1UiLvHudBox hud;
+    assert(s1_ui_query_lv_hud(&hud) == 0);
+    assert(s1_ui_register_lv_hud(mock_lv_hud_cb, &vis) == 0);
+    assert(s1_ui_query_lv_hud(&hud) == 1);
+    assert(hud.state == S1_LV_HUD_ST_ARMED && hud.score_permille == 520u);
+    vis = 0;
+    assert(s1_ui_query_lv_hud(&hud) == 0);
+    assert(s1_ui_register_lv_hud(0, 0) == 0);
+    printf("[PASS] test_v24_virtual_shutter_and_lv_hud\n");
+}
+
+static char g_rtxt_step1[32], g_rtxt_step2[32];
+static void mock_rtxt_step2_cb(int ok, const char *txt, void *ctx) {
+    (void)ctx;
+    if (ok && txt) strncpy(g_rtxt_step2, txt, sizeof(g_rtxt_step2) - 1u);
+}
+static void mock_rtxt_step1_cb(int ok, const char *txt, void *ctx) {
+    (void)ctx;
+    if (ok && txt) {
+        strncpy(g_rtxt_step1, txt, sizeof(g_rtxt_step1) - 1u);
+        (void)s1_ui_open_text_input("步2阈值|Step2", "500", 8u, mock_rtxt_step2_cb, 0);
+    }
+}
+static int mock_rtxt_action(void *ctx) {
+    (void)ctx;
+    return s1_ui_open_text_input("重命名预设|Rename", "CINE1", 15u, mock_rtxt_step1_cb, 0);
+}
+
+static void test_v25_remote_ui_reflection(void) {
+    s1_kv_init(0u);
+    assert(s1_key_init() == 0);
+    assert(s1_ui_init() == 0);
+    g_lut_en = 1; g_lut_preset = 0; g_lut_str = 50;
+    s1_ui_set_loading_owner(0, "LUT.S1P");
+    assert(s1_ui_register_plugin(&G_LUT_DESC) == 0);
+
+    static const S1UiItem rtxt_items[] = {
+        { .label = "重命名|Rename", .type = S1_UI_ACTION, .u.action = { .btn_text = "改名", .on_trigger = mock_rtxt_action } }
+    };
+    static const S1UiPluginDesc rtxt_desc = {
+        .tab_title = "RTXT", .main_items = rtxt_items, .main_count = 1u
+    };
+    s1_ui_set_loading_owner(1, "RTXT.S1P");
+    assert(s1_ui_register_plugin(&rtxt_desc) == 1);
+
+    char jbuf[4096];
+    uint32_t jlen = s1_ui_export_tree_json(jbuf, sizeof(jbuf));
+    assert(jlen > 20u && jbuf[0] == '[' && jbuf[jlen - 1u] == ']');
+    assert(strstr(jbuf, "\"title\":\"LUT\"") != 0);
+    assert(strstr(jbuf, "\"p\":\"0\"") != 0);
+
+    assert(s1_ui_remote_invoke(0u, "0", 0) == 0 && g_lut_en == 0);
+    assert(s1_ui_remote_invoke(0u, "1", 2) == 0 && g_lut_preset == 2);
+    assert(s1_ui_remote_invoke(0u, "2", 95) == 0 && g_lut_str == 95);
+    assert(s1_ui_remote_invoke(0u, "2", 999) == 0 && g_lut_str == 100);
+    assert(s1_ui_remote_invoke(99u, "0", 1) < 0);
+
+    /* Remote 2-step chained text input works even while camera menu is CLOSED! */
+    g_rtxt_step1[0] = '\0'; g_rtxt_step2[0] = '\0';
+    assert(s1_ui_remote_invoke(1u, "0", 0) == 1);
+    assert(s1_ui_remote_text_query(jbuf, sizeof(jbuf)) > 10u);
+    assert(strstr(jbuf, "\"initial\":\"CINE1\"") != 0);
+    assert(s1_ui_remote_text_submit(1, "FILM_01") == 1);
+    assert(strcmp(g_rtxt_step1, "FILM_01") == 0);
+    assert(s1_ui_remote_text_query(jbuf, sizeof(jbuf)) > 10u);
+    assert(strstr(jbuf, "\"initial\":\"500\"") != 0);
+    assert(s1_ui_remote_text_submit(1, "620") == 0);
+    assert(strcmp(g_rtxt_step2, "620") == 0);
+    printf("[PASS] test_v25_remote_ui_reflection\n");
+}
+
 int main(void) {
     test_hook_engine();
     test_kv_ab_pingpong();
@@ -902,6 +1062,8 @@ int main(void) {
     test_control_wheel_scrolling();
     test_v23_sched_deinit_and_pb3_hooks();
     test_nested_subpage_persist();
+    test_v24_virtual_shutter_and_lv_hud();
+    test_v25_remote_ui_reflection();
     printf("[ALL LUTISTA+ CORE FOUNDATION HOST TESTS PASSED]\n");
     return 0;
 }

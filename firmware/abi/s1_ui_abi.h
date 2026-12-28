@@ -58,6 +58,8 @@ typedef enum {
     S1_UI_TOAST_WARN = 2,
 } S1UiToastKind;
 
+#define S1_UI_TOAST_FLAG_LOW_PRI 0x80u /* Lowest priority: skipped whenever any other toast is active */
+
 struct S1UiPage;
 
 typedef struct S1UiItem {
@@ -166,6 +168,29 @@ typedef struct S1UiProgressState {
     char     detail[64];
 } S1UiProgressState;
 
+/* Integer-only Live View HUD overlay descriptor (Zero-FPU safe for plugins!) */
+#define S1_LV_HUD_ST_IDLE      0u /* Standby preview: muted white/grey */
+#define S1_LV_HUD_ST_ARMED     1u /* Half-press armed: bright cyan/amber */
+#define S1_LV_HUD_ST_TRIGGERED 2u /* In-focus / firing: vivid green */
+#define S1_LV_HUD_ST_LOCKED    3u /* Single-shot fired & latched: soft green */
+
+typedef struct S1UiLvHudBox {
+    uint8_t  visible;         /* 1 = draw focus box & meter, 0 = hidden */
+    uint8_t  state;           /* S1_LV_HUD_ST_* */
+    uint8_t  show_meter;      /* 1 = draw vertical sharpness bar beside box */
+    uint8_t  has_baseline;    /* 1 = draw background baseline tick (Intrusion mode) */
+    int16_t  x1_permille;     /* Focus box left   in 0..1000 viewport coords */
+    int16_t  y1_permille;     /* Focus box top    in 0..1000 viewport coords */
+    int16_t  x2_permille;     /* Focus box right  in 0..1000 viewport coords */
+    int16_t  y2_permille;     /* Focus box bottom in 0..1000 viewport coords */
+    uint16_t score_permille;  /* Current normalized sharpness 0..1000 */
+    uint16_t thresh_permille; /* Current trigger threshold 0..1000 */
+    uint16_t base_permille;   /* Background baseline 0..1000 (when has_baseline != 0) */
+    uint16_t reserved;
+} S1UiLvHudBox;
+
+typedef void (*s1_ui_lv_hud_cb_fn)(S1UiLvHudBox *out, void *ctx);
+
 /* Public plugin-facing UI API */
 int  s1_ui_register_plugin(const S1UiPluginDesc *desc);
 void s1_ui_show_toast(const char *msg, uint8_t kind);
@@ -177,5 +202,13 @@ int  s1_ui_open_text_input(const char *title, const char *initial, uint8_t max_l
 void s1_ui_set_progress(int active, uint16_t cur, uint16_t total, uint8_t pct,
                         const char *title, const char *detail);
 int  s1_ui_get_progress(S1UiProgressState *out);
+int  s1_ui_register_lv_hud(s1_ui_lv_hud_cb_fn cb, void *ctx);
+int  s1_ui_query_lv_hud(S1UiLvHudBox *out);
+
+/* v2.5 Remote UI Tree Reflection (for REMOTE.S1P / Companion Web & App) */
+uint32_t s1_ui_export_tree_json(char *buf, uint32_t cap);
+int      s1_ui_remote_invoke(uint32_t plugin_idx, const char *path, int32_t val);
+uint32_t s1_ui_remote_text_query(char *buf, uint32_t cap);
+int      s1_ui_remote_text_submit(int ok, const char *text);
 
 #endif /* S1_UI_ABI_H */
